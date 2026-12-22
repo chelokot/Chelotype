@@ -64,6 +64,11 @@ jobs:
 
       - name: Smoke test Flatpak
         run: scripts/smoke-flatpak.sh build-dir
+
+      - name: Update repository metadata
+        env:
+          FLATPAK_GPG_KEY_ID: ${{ secrets.FLATPAK_GPG_KEY_ID }}
+        run: |
           flatpak build-update-repo \
             --title=Chelotype \
             --comment="Opinionated GTK terminal" \
