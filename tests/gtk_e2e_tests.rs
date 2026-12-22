@@ -7509,6 +7509,125 @@ exit 1
 
 #[test]
 #[serial]
+fn gtk_e2e_opens_the_hovered_link_with_ctrl_click_under_xvfb() {
+    if !has_command("xvfb-run") || !has_command("xdotool") {
+        eprintln!("skipping gtk link e2e because xvfb-run or xdotool is not installed");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "chelotype-gtk-link-e2e-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    let applications = dir.join("data/applications");
+    std::fs::create_dir_all(&applications).expect("applications dir");
+    std::fs::write(
+        applications.join("browser.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Browser\nExec=sh -c \"echo \\\\$0 >> {}\" %u\nMimeType=x-scheme-handler/https;\n",
+            dir.join("opened").display()
+        ),
+    )
+    .expect("browser entry");
+    std::fs::write(
+        applications.join("mimeapps.list"),
+        "[Default Applications]\nx-scheme-handler/https=browser.desktop\n",
+    )
+    .expect("default applications");
+
+    let script = r#"
+set -euo pipefail
+bin="$1"
+dir="$2"
+printf '#!/bin/sh\nprintf "docs: https://a.dev/guide, done\\n\\033[?1000;1006h"\nstty raw -echo\nexec cat > %s\n' "$dir/input" > "$dir/shell"
+chmod +x "$dir/shell"
+GDK_BACKEND=x11 GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 XDG_DATA_HOME="$dir/data" CHELOTYPE_SHELL="$dir/shell" CHELOTYPE_SNAPSHOT=1 CHELOTYPE_RENDER_SNAPSHOT=1 CHELOTYPE_SNAPSHOT_DIR="$dir/snapshots" CHELOTYPE_GEOMETRY_TRACE="$dir/geometry" "$bin" &
+pid="$!"
+trap 'kill "$pid" 2>/dev/null || true; for _ in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done; kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+for _ in {1..100}; do
+    if grep -Rqs '^docs: ' "$dir"/snapshots/*.txt && [ -f "$dir/geometry" ]; then
+        break
+    fi
+    sleep 0.1
+done
+window_id="$(xdotool search --name 'Chelotype Terminal' | head -n 1)"
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
+eval "$(xdotool getwindowgeometry --shell "$window_id")"
+point_at_column() {
+    read -r x y < <(awk -F= -v left="$X" -v top="$Y" -v column="$1" '
+        { value[$1] = $2 }
+        END {
+            printf "%d %d\n",
+                left + value["canvas_x"] + value["cell_offset_x"] + (column + 0.5) * value["cell_width"],
+                top + value["canvas_y"] + value["cell_offset_y"] + 0.5 * value["line_height"]
+        }' "$dir/geometry")
+    xdotool mousemove "$x" "$y"
+}
+latest_link() {
+    grep -A1 '"link"' "$(ls -t "$dir"/snapshots/*.render.json | head -n 1)"
+}
+wait_for_link() {
+    for _ in {1..60}; do
+        if latest_link | grep -qF "$1"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "hovered link did not become $1: $(latest_link)" >&2
+    exit 1
+}
+point_at_column 2
+wait_for_link '"link": null'
+xdotool keydown ctrl click 1 keyup ctrl
+point_at_column 10
+wait_for_link '"uri": "https://a.dev/guide"'
+xdotool click 1
+xdotool keydown ctrl click 1 keyup ctrl
+for _ in {1..60}; do
+    [ -s "$dir/opened" ] && exit 0
+    sleep 0.05
+done
+echo "Ctrl+click did not open the link" >&2
+exit 1
+"#;
+
+    let output = xvfb_command()
+        .args([
+            "-a",
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-lc",
+            script,
+            "chelotype-gtk-link-e2e",
+            env!("CARGO_BIN_EXE_chelotype"),
+            dir.to_str().expect("e2e dir utf8"),
+        ])
+        .output()
+        .expect("run gtk link e2e under xvfb");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "gtk link e2e failed\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_clean_gtk_stderr(&stderr);
+    assert_eq!(
+        read_to_string(dir.join("opened")).expect("opened links"),
+        "https://a.dev/guide\n"
+    );
+    let input = read_to_string(dir.join("input")).expect("program input");
+    let reports = |kind: char| input.matches(kind).count();
+    assert_eq!((reports('M'), reports('m')), (2, 2), "{input:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
 fn gtk_e2e_cuts_and_pastes_input_from_right_click_context_menu_under_xvfb() {
     if !has_command("xvfb-run") || !has_command("xdotool") {
         eprintln!(

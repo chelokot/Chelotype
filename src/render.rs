@@ -1,6 +1,7 @@
 use crate::backend::RenderableContentOwned;
 use crate::cell_text::{is_wide_spacer, push_cell_text};
 use crate::command_blocks::{CommandBlock, command_blocks};
+use crate::links::Link;
 use crate::selection::{GridPoint, SelectionRange};
 use crate::terminal_grid::{TerminalCell, TerminalLine, TerminalSemanticPrompt, UnderlineStyle};
 use crate::terminal_palette::TerminalRgb;
@@ -93,6 +94,7 @@ pub struct RenderFrame {
     pub background: String,
     pub cursor: RenderCursor,
     pub preedit: Option<RenderPreedit>,
+    pub link: Option<Link>,
     pub input_text: String,
     pub lines: Vec<RenderLine>,
     pub command_blocks: Vec<CommandBlock>,
@@ -208,6 +210,7 @@ impl Renderer {
                 color: cursor_color(content),
             },
             preedit: None,
+            link: None,
             input_text,
             lines,
             command_blocks: detail.command_blocks(content),

@@ -935,6 +935,21 @@ fn draw_render_frame(
         }
     }
 
+    if let Some(link) = &render.link {
+        let cache = &paint_resources.cache;
+        for span in &link.spans {
+            snapshot.append_color(
+                &cache.foreground,
+                &rect(
+                    span.column as f64 * cell_width,
+                    span.row as f64 * line_height + cache.decoration.underline_top,
+                    span.columns as f64 * cell_width,
+                    cache.decoration.thickness,
+                ),
+            );
+        }
+    }
+
     let opacity = cursor_paint.opacity.clamp(0.0, 1.0);
     if render.cursor.visible && opacity > 0.0 {
         if let Some(preedit) = &render.preedit {

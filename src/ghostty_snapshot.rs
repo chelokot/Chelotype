@@ -1,3 +1,4 @@
+use crate::mouse::MouseGridPosition;
 use crate::terminal_grid::{
     MouseMode, TerminalCell, TerminalColors, TerminalContent, TerminalLine, TerminalLineMetadata,
     TerminalSemanticContent, TerminalSemanticPrompt, UnderlineStyle,
@@ -9,8 +10,8 @@ use libghostty_vt::screen::{
     Cell, CellContentTag, CellSemanticContent, CellWide, RowSemanticPrompt,
 };
 use libghostty_vt::style::{Id as StyleId, RgbColor, StyleColor, Underline};
-use libghostty_vt::terminal::Mode;
-use libghostty_vt::{RenderState, Terminal};
+use libghostty_vt::terminal::{Mode, Point, PointCoordinate};
+use libghostty_vt::{Error, RenderState, Terminal};
 use std::borrow::Cow;
 
 pub struct GhosttySnapshotter {
@@ -126,6 +127,23 @@ impl GhosttySnapshotter {
     pub fn last_converted_rows(&self) -> usize {
         self.converted_rows
     }
+}
+
+pub fn hyperlink_at(
+    terminal: &Terminal<'static, 'static>,
+    position: MouseGridPosition,
+) -> Option<String> {
+    let point = Point::Viewport(PointCoordinate {
+        x: position.column,
+        y: u32::from(position.row),
+    });
+    let cell = terminal.grid_ref(point).ok()?;
+    let mut uri = Vec::new();
+    if let Err(Error::OutOfSpace { required }) = cell.hyperlink_uri(&mut uri) {
+        uri.resize(required, 0);
+        cell.hyperlink_uri(&mut uri).ok()?;
+    }
+    String::from_utf8(uri).ok().filter(|uri| !uri.is_empty())
 }
 
 pub fn mouse_mode(terminal: &Terminal<'static, 'static>) -> MouseMode {

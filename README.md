@@ -21,6 +21,7 @@ It supports direct launching into containers, customization, and more.
 | Switch tabs | `Ctrl+PageUp` / `Ctrl+PageDown` |
 | Rename a tab | Double-click its title, or use its context menu |
 | Resize split panes | Drag the divider |
+| Open a link | `Ctrl`+click it |
 | Preferences | `Ctrl+,` |
 
 ## Terminal context
