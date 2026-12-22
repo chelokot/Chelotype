@@ -60,7 +60,7 @@ modules:
       - rm -rf .git
       - cargo --offline build --release --locked --features libghostty-vt/link-dynamic
       - install -Dm755 target/release/chelotype /app/bin/chelotype
-      - install -Dm755 "$(find target/release/build/libghostty-vt-sys-*/out/ghostty-install/lib -name libghostty-vt.so.0.1.0 -print -quit)" /app/lib/libghostty-vt.so.0.1.0
+      - install -Dm755 "$(find target/release/build -path '*/ghostty-install/lib/libghostty-vt.so.0.1.0' -print -quit)" /app/lib/libghostty-vt.so.0.1.0
       - ln -sf libghostty-vt.so.0.1.0 /app/lib/libghostty-vt.so.0
       - ln -sf libghostty-vt.so.0 /app/lib/libghostty-vt.so
       - install -Dm644 "$(find zig-cache/p -name SymbolsNerdFontMono-Regular.ttf -print -quit)" /app/share/fonts/nerd-fonts/SymbolsNerdFontMono-Regular.ttf
