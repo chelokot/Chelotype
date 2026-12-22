@@ -22,6 +22,7 @@ It supports direct launching into containers, customization, and more.
 | Rename a tab | Double-click its title, or use its context menu |
 | Resize split panes | Drag the divider |
 | Open a link | `Ctrl`+click it |
+| Find in history | `Ctrl+Shift+F`, then `Enter` / `Shift+Enter` |
 | Preferences | `Ctrl+,` |
 
 ## Terminal context

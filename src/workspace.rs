@@ -2,6 +2,7 @@ use crate::backend::{RenderableContentOwned, ScreenSize, TerminalBackend};
 use crate::containers::LaunchTarget;
 use crate::mouse::MouseGridPosition;
 use crate::pty_io::EventSignal;
+use crate::selection::SelectionRange;
 use portable_pty::CommandBuilder;
 use std::io;
 use std::time::Duration;
@@ -487,6 +488,20 @@ impl TerminalWorkspace {
 
     pub fn tab_index(&self, id: TabId) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    pub fn find_in_active_history(&mut self, query: &str) -> io::Result<Vec<SelectionRange>> {
+        self.active_pane_mut().find_in_history(query)
+    }
+
+    pub fn finish_find(&mut self) {
+        for pane in self.tabs.iter_mut().flat_map(|tab| &mut tab.panes) {
+            pane.backend.finish_find();
+        }
+    }
+
+    pub fn reveal_in_active_viewport(&mut self, range: SelectionRange) -> io::Result<()> {
+        self.active_pane_mut().reveal_in_viewport(range)
     }
 
     pub fn active_hyperlink_at(&self, position: MouseGridPosition) -> Option<String> {

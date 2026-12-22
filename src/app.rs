@@ -24,6 +24,7 @@ use crate::interaction::{
 use crate::links::Link;
 use crate::mouse::{MouseButton, MouseGridPosition};
 use crate::render::{RenderFrame, RenderPreedit, Renderer};
+use crate::search_bar::SearchBar;
 use crate::selection::{
     GridPoint, SelectionRange, anchor_viewport_range, find_text_range, line_range,
     selected_text_with_metadata, visible_range, word_range_at,
@@ -136,7 +137,9 @@ fn build_ui(app: &Application) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("term-root");
     content.append(&header);
-    content.append(canvas.widget());
+    let canvas_overlay = gtk::Overlay::new();
+    canvas_overlay.set_child(Some(canvas.widget()));
+    content.append(&canvas_overlay);
     content.append(&tab_view);
 
     let window = adw::ApplicationWindow::builder()
@@ -270,6 +273,25 @@ fn build_ui(app: &Application) {
     im_context.set_client_widget(Some(canvas.widget()));
     im_context.set_use_preedit(true);
     key_controller.set_im_context(Some(&im_context));
+    let search_bar = search_bar(&tab_context, &last_content, &canvas);
+    canvas_overlay.add_overlay(search_bar.widget());
+    {
+        let search_bar = search_bar.clone();
+        tab_view.connect_selected_page_notify(move |_| search_bar.close());
+    }
+    {
+        let key_controller = key_controller.clone();
+        search_bar
+            .focus_controller()
+            .connect_enter(move |_| key_controller.set_im_context(None::<&gtk::IMMulticontext>));
+    }
+    {
+        let key_controller = key_controller.clone();
+        let im_context = im_context.clone();
+        search_bar
+            .focus_controller()
+            .connect_leave(move |_| key_controller.set_im_context(Some(&im_context)));
+    }
     {
         let workspace = workspace_rc.clone();
         let content = last_content.clone();
@@ -353,6 +375,7 @@ fn build_ui(app: &Application) {
                 .borrow()
                 .as_ref()
                 .is_some_and(gtk::EditableLabel::is_editing)
+                || search_bar.focus_controller().contains_focus()
             {
                 return glib::Propagation::Proceed;
             }
@@ -583,6 +606,7 @@ fn build_ui(app: &Application) {
                             &workspace,
                         );
                     }
+                    KeyAction::FindInHistory => search_bar.open(),
                     KeyAction::OpenSettings => {
                         show_preferences_dialog(
                             &window,
@@ -3016,6 +3040,65 @@ fn install_app_accelerators(app: &Application) {
     app.set_accels_for_action("win.new-window", &["<Control><Shift>n"]);
     app.set_accels_for_action("win.preferences", &["<Control>comma"]);
     app.set_accels_for_action("win.about", &["<Control><Shift>F1"]);
+}
+
+fn search_bar(
+    tabs: &TabContext,
+    content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
+    canvas: &TerminalCanvas,
+) -> SearchBar {
+    let find = {
+        let workspace = tabs.workspace.clone();
+        move |query: &str| {
+            workspace
+                .borrow_mut()
+                .find_in_active_history(query)
+                .unwrap_or_default()
+        }
+    };
+    let show = {
+        let tabs = tabs.clone();
+        let content = content.clone();
+        move |range: Option<SelectionRange>| {
+            let shown = range.and_then(|range| {
+                let mut workspace = tabs.workspace.borrow_mut();
+                workspace.reveal_in_active_viewport(range).ok()?;
+                let visible = workspace.snapshot_active_renderable()?;
+                Some((
+                    visible_selection_for_content(&visible, Some(range))?,
+                    visible,
+                ))
+            });
+            if let Some((range, visible)) = shown {
+                set_viewport_selection(
+                    &visible,
+                    range,
+                    &tabs.selection,
+                    &tabs.selection_text,
+                    &tabs.selection_dirty,
+                    &tabs.keyboard_selection,
+                );
+                *content.borrow_mut() = Some(visible);
+                tabs.force_snapshot.raise();
+            } else {
+                clear_selection(
+                    &tabs.selection,
+                    &tabs.selection_text,
+                    &tabs.selection_dirty,
+                    &tabs.keyboard_selection,
+                );
+            }
+        }
+    };
+    let close = {
+        let workspace = tabs.workspace.clone();
+        let canvas = canvas.widget().clone();
+        move || {
+            workspace.borrow_mut().finish_find();
+            canvas.grab_focus();
+        }
+    };
+    SearchBar::new(find, show, close)
 }
 
 fn main_menu_model() -> gio::Menu {
@@ -6360,10 +6443,9 @@ fn app_style_css(palette: &crate::terminal_palette::TerminalPalette) -> String {
 
 fn trace_geometry(path: &std::path::Path, widget: &gtk::DrawingArea, metrics: TerminalMetrics) {
     let (surface_x, surface_y) = crate::canvas::canvas_surface_origin(widget);
+    let (canvas_x, canvas_y) = crate::canvas::canvas_window_origin(widget);
     let content = format!(
-        "canvas_x={}\ncanvas_y={}\nsurface_x={surface_x:.6}\nsurface_y={surface_y:.6}\ncanvas_width={}\ncanvas_height={}\ncell_offset_x={:.6}\ncell_offset_y={:.6}\ncell_width={:.6}\nline_height={:.6}\ncols={}\nrows={}",
-        widget.allocation().x(),
-        widget.allocation().y(),
+        "canvas_x={canvas_x}\ncanvas_y={canvas_y}\nsurface_x={surface_x:.6}\nsurface_y={surface_y:.6}\ncanvas_width={}\ncanvas_height={}\ncell_offset_x={:.6}\ncell_offset_y={:.6}\ncell_width={:.6}\nline_height={:.6}\ncols={}\nrows={}",
         widget.allocated_width(),
         widget.allocated_height(),
         metrics.cell.offset_x,

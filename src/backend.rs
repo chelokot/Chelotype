@@ -1,7 +1,9 @@
 use crate::cell_text::cells_to_text;
 use crate::ghostty_snapshot::GhosttySnapshotter;
+use crate::history_text::HistoryText;
 use crate::mouse::MouseGridPosition;
 use crate::pty_io::{EventSignal, PtyIo};
+use crate::selection::SelectionRange;
 pub use crate::terminal_grid::{MouseMode, TerminalContent as RenderableContentOwned};
 use crate::working_directory::WorkingDirectory;
 use libghostty_vt::terminal::{CompressionMode, CompressionResult, Mode, ScrollViewport};
@@ -72,6 +74,7 @@ pub struct TerminalBackend {
     output: Vec<u8>,
     output_consumed: usize,
     synchronized_since: Option<Instant>,
+    history_text: Option<HistoryText>,
     child: Box<dyn Child + Send>,
     #[cfg(unix)]
     process_group: Option<libc::pid_t>,
@@ -186,6 +189,7 @@ impl TerminalBackend {
             output: Vec::new(),
             output_consumed: 0,
             synchronized_since: None,
+            history_text: None,
             child,
             #[cfg(unix)]
             process_group,
@@ -200,6 +204,36 @@ impl TerminalBackend {
             session_context_cache: RefCell::new(None),
             dirty: true,
         })
+    }
+
+    pub fn find_in_history(&mut self, query: &str) -> std::io::Result<Vec<SelectionRange>> {
+        let history = match self.history_text.take() {
+            Some(history) => history,
+            None => HistoryText::read(&self.terminal)
+                .map_err(|error| std::io::Error::other(error.to_string()))?,
+        };
+        Ok(self.history_text.insert(history).find(query))
+    }
+
+    pub fn finish_find(&mut self) {
+        self.history_text = None;
+    }
+
+    pub fn reveal_in_viewport(&mut self, range: SelectionRange) -> std::io::Result<()> {
+        let viewport = self.viewport_rows()?;
+        if !viewport.contains(&range.start.row) || !viewport.contains(&range.end.row) {
+            let top = range.start.row.saturating_sub(viewport.len() / 2);
+            self.scroll_display(viewport.start as i32 - top as i32)?;
+        }
+        Ok(())
+    }
+
+    fn viewport_rows(&self) -> std::io::Result<std::ops::Range<usize>> {
+        let scrollbar = self
+            .terminal
+            .scrollbar()
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        Ok(scrollbar.offset as usize..(scrollbar.offset + scrollbar.len) as usize)
     }
 
     pub fn hyperlink_at(&self, position: MouseGridPosition) -> Option<String> {
@@ -384,6 +418,7 @@ impl TerminalBackend {
         self.terminal
             .resize(size.cols, size.rows, 8, 18)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
+        self.history_text = None;
         self.snapshotter.invalidate();
         self.dirty = true;
         Ok(())
@@ -553,6 +588,7 @@ impl TerminalBackend {
             }
             processed_bytes += end - self.output_consumed;
             self.output_consumed = end;
+            self.history_text = None;
             self.dirty = true;
             let responses = std::mem::take(&mut *self.pty_responses.borrow_mut());
             for response in responses {

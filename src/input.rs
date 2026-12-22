@@ -23,6 +23,7 @@ pub enum KeyAction {
     NextTab,
     PreviousTab,
     SplitPane,
+    FindInHistory,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -56,6 +57,7 @@ enum PhysicalKey {
     A,
     C,
     E,
+    F,
     N,
     T,
     V,
@@ -144,6 +146,9 @@ pub fn key_to_action(key: gdk::Key, keycode: u32, state: gdk::ModifierType) -> O
     }
     if ctrl && shift && key_matches(key, keycode, PhysicalKey::E, &['e']) {
         return Some(KeyAction::SplitPane);
+    }
+    if ctrl && shift && key_matches(key, keycode, PhysicalKey::F, &['f']) {
+        return Some(KeyAction::FindInHistory);
     }
     if ctrl && !shift {
         if key_matches(key, keycode, PhysicalKey::X, &['x']) {
@@ -312,6 +317,7 @@ fn physical_control_byte(keycode: u32) -> Option<u8> {
         PhysicalKey::A => Some(0x01),
         PhysicalKey::C => Some(0x03),
         PhysicalKey::E => Some(0x05),
+        PhysicalKey::F => Some(0x06),
         PhysicalKey::N => Some(0x0e),
         PhysicalKey::T => Some(0x14),
         PhysicalKey::V => Some(0x16),
@@ -327,6 +333,7 @@ fn physical_key(keycode: u32) -> Option<PhysicalKey> {
         38 => Some(PhysicalKey::A),
         54 => Some(PhysicalKey::C),
         26 => Some(PhysicalKey::E),
+        41 => Some(PhysicalKey::F),
         57 => Some(PhysicalKey::N),
         28 => Some(PhysicalKey::T),
         55 => Some(PhysicalKey::V),
