@@ -1,8 +1,10 @@
 use crate::backend::{RenderableContentOwned, ScreenSize, TerminalBackend};
 use crate::containers::LaunchTarget;
 use crate::mouse::MouseGridPosition;
+use crate::pty_io::EventSignal;
 use portable_pty::CommandBuilder;
 use std::io;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TabId(u64);
@@ -47,6 +49,7 @@ pub struct TerminalWorkspace {
     active_tab: TabId,
     next_tab_id: u64,
     next_pane_id: u64,
+    output_ready: EventSignal,
 }
 
 struct TerminalTab {
@@ -63,6 +66,8 @@ struct TerminalPane {
     width_weight: u32,
 }
 
+const VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(4);
+const BACKGROUND_OUTPUT_SLICE: Duration = Duration::from_millis(1);
 const DEFAULT_PANE_WEIGHT: u32 = 1;
 const COMFORTABLE_MIN_PANE_COLS: usize = 8;
 
@@ -104,6 +109,7 @@ impl TerminalWorkspace {
     ) -> io::Result<Self> {
         let first_tab_id = TabId(1);
         let first_pane_id = PaneId(1);
+        let output_ready = EventSignal::new()?;
         Ok(Self {
             tabs: vec![TerminalTab {
                 id: first_tab_id,
@@ -111,7 +117,7 @@ impl TerminalWorkspace {
                 launch_target,
                 panes: vec![TerminalPane {
                     id: first_pane_id,
-                    backend: spawn_backend(command, size)?,
+                    backend: spawn_backend(command, size, &output_ready)?,
                     width_weight: DEFAULT_PANE_WEIGHT,
                 }],
                 active_pane: first_pane_id,
@@ -119,6 +125,7 @@ impl TerminalWorkspace {
             active_tab: first_tab_id,
             next_tab_id: 2,
             next_pane_id: 2,
+            output_ready,
         })
     }
 
@@ -128,6 +135,42 @@ impl TerminalWorkspace {
                 pane.backend.shutdown();
             }
         }
+    }
+
+    pub fn output_ready(&self) -> EventSignal {
+        self.output_ready.clone()
+    }
+
+    pub fn process_output(&mut self) -> bool {
+        self.output_ready.clear();
+        let active_tab = self.active_tab;
+        let mut visible_output = false;
+        let mut pending = false;
+        for tab in &mut self.tabs {
+            let visible = tab.id == active_tab;
+            let slice = if visible {
+                VISIBLE_OUTPUT_SLICE
+            } else {
+                BACKGROUND_OUTPUT_SLICE
+            };
+            for pane in &mut tab.panes {
+                let processed = pane.backend.process_output(slice).unwrap_or(false);
+                visible_output |= visible && processed;
+                pending |= pane.backend.has_pending_output();
+            }
+        }
+        if pending {
+            self.output_ready.raise();
+        }
+        visible_output
+    }
+
+    pub fn synchronized_output_hold(&self) -> Option<Duration> {
+        self.active_tab()
+            .panes
+            .iter()
+            .filter_map(|pane| pane.backend.synchronized_output_hold())
+            .min()
     }
 
     pub fn tab_count(&self) -> usize {
@@ -192,7 +235,7 @@ impl TerminalWorkspace {
         self.next_tab_id += 1;
         let pane_id = PaneId(self.next_pane_id);
         self.next_pane_id += 1;
-        let backend = spawn_backend(command, size)?;
+        let backend = spawn_backend(command, size, &self.output_ready)?;
         self.tabs.push(TerminalTab {
             id,
             title: title.into(),
@@ -218,7 +261,7 @@ impl TerminalWorkspace {
     ) -> io::Result<PaneId> {
         let id = PaneId(self.next_pane_id);
         self.next_pane_id += 1;
-        let backend = spawn_backend(command, size)?;
+        let backend = spawn_backend(command, size, &self.output_ready)?;
         let tab = self.active_tab_mut();
         tab.panes.push(TerminalPane {
             id,
@@ -254,7 +297,7 @@ impl TerminalWorkspace {
         self.next_pane_id += 1;
         let target = self.tabs[index].launch_target.clone();
         let command = target.command_with_size(Some(size));
-        let backend = spawn_backend(command, Some(size))?;
+        let backend = spawn_backend(command, Some(size), &self.output_ready)?;
         self.tabs[index].panes = vec![TerminalPane {
             id: pane_id,
             backend,
@@ -615,8 +658,12 @@ impl TerminalWorkspace {
     }
 }
 
-fn spawn_backend(command: CommandBuilder, size: Option<ScreenSize>) -> io::Result<TerminalBackend> {
-    TerminalBackend::spawn_with_size(command, size.unwrap_or_default())
+fn spawn_backend(
+    command: CommandBuilder,
+    size: Option<ScreenSize>,
+    output_ready: &EventSignal,
+) -> io::Result<TerminalBackend> {
+    TerminalBackend::spawn_signaling(command, size.unwrap_or_default(), output_ready.clone())
 }
 
 fn pane_columns_for_panes(panes: &[TerminalPane], total_cols: usize) -> Vec<u16> {
@@ -1056,5 +1103,34 @@ mod tests {
         let _ = workspace.write_active(b"exit\n");
         assert!(workspace.activate_pane(first_pane));
         let _ = workspace.write_active(b"exit\n");
+    }
+
+    #[test]
+    fn background_tab_keeps_running_while_another_tab_is_visible() {
+        let mut workspace =
+            TerminalWorkspace::spawn_with(shell_command()).expect("spawn workspace");
+        let visible = workspace.active_tab_id();
+        let marker = std::env::temp_dir().join(format!(
+            "chelotype-background-output-{}",
+            std::process::id()
+        ));
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args([
+            "-c",
+            &format!(
+                "head -c 1000000 /dev/zero | tr '\\0' x; echo done > {}",
+                marker.display()
+            ),
+        ]);
+        workspace.add_tab_with(command).expect("add noisy tab");
+        workspace.activate(visible);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !marker.exists() && Instant::now() < deadline {
+            workspace.process_output();
+            sleep(Duration::from_millis(1));
+        }
+        let finished = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        assert!(finished, "a hidden tab must not block its program");
     }
 }

@@ -1,25 +1,23 @@
 use crate::cell_text::cells_to_text;
 use crate::ghostty_snapshot::GhosttySnapshotter;
 use crate::mouse::MouseGridPosition;
+use crate::pty_io::{EventSignal, PtyIo};
 pub use crate::terminal_grid::{MouseMode, TerminalContent as RenderableContentOwned};
 use libghostty_vt::terminal::{Mode, ScrollViewport};
 use libghostty_vt::{Terminal, TerminalOptions};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
-use std::thread::JoinHandle;
-#[cfg(unix)]
-use std::{os::fd::AsRawFd, os::unix::net::UnixStream};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 static INPUT_CURSOR_TARGET_COUNTER: AtomicU64 = AtomicU64::new(1);
-const PTY_CHANNEL_CAPACITY: usize = 64;
-const PTY_PROCESS_BUDGET_BYTES: usize = 256 * 1024;
+const VT_CHUNK_BYTES: usize = 32 * 1024;
+const OUTPUT_SLICE: Duration = Duration::from_millis(2);
+const SYNCHRONIZED_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScreenSize {
@@ -67,15 +65,13 @@ pub struct TerminalBackend {
     terminal: Box<Terminal<'static, 'static>>,
     snapshotter: GhosttySnapshotter,
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    pty_io: PtyIo,
+    output: Vec<u8>,
+    output_consumed: usize,
+    synchronized_since: Option<Instant>,
     child: Box<dyn Child + Send>,
     #[cfg(unix)]
     process_group: Option<libc::pid_t>,
-    reader: Option<JoinHandle<()>>,
-    reader_shutdown_requested: Arc<AtomicBool>,
-    #[cfg(unix)]
-    reader_shutdown_signal: Option<UnixStream>,
-    pty_rx: Receiver<Vec<u8>>,
     pty_responses: Rc<RefCell<Vec<Vec<u8>>>>,
     input_cursor_target_file: Option<PathBuf>,
     input_cursor_bridge_ready: bool,
@@ -100,7 +96,15 @@ impl TerminalBackend {
         Self::spawn_with_size(cmd, ScreenSize::default())
     }
 
-    pub fn spawn_with_size(mut cmd: CommandBuilder, size: ScreenSize) -> std::io::Result<Self> {
+    pub fn spawn_with_size(cmd: CommandBuilder, size: ScreenSize) -> std::io::Result<Self> {
+        Self::spawn_signaling(cmd, size, EventSignal::new()?)
+    }
+
+    pub fn spawn_signaling(
+        mut cmd: CommandBuilder,
+        size: ScreenSize,
+        output_ready: EventSignal,
+    ) -> std::io::Result<Self> {
         let input_cursor_target_file = if cmd
             .get_env(crate::shell::INPUT_CURSOR_BRIDGE_ENV)
             .is_some_and(|value| value == OsStr::new(crate::shell::INPUT_CURSOR_BRIDGE_FISH))
@@ -130,83 +134,13 @@ impl TerminalBackend {
         let process_group = child
             .process_id()
             .map(|process_id| libc::pid_t::try_from(process_id).expect("child process id"));
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-
-        let (pty_tx, pty_rx) = sync_channel(PTY_CHANNEL_CAPACITY);
-        let reader_shutdown_requested = Arc::new(AtomicBool::new(false));
-        let thread_shutdown_requested = reader_shutdown_requested.clone();
-        #[cfg(unix)]
-        let (reader_shutdown_signal, reader_shutdown_receiver) = UnixStream::pair()?;
-        #[cfg(unix)]
-        let reader_pty_fd = pair.master.as_raw_fd().ok_or_else(|| {
+        let master = pair.master.as_raw_fd().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "PTY master does not expose a file descriptor",
             )
         })?;
-        let handle = std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            loop {
-                #[cfg(unix)]
-                {
-                    let mut poll_fds = [
-                        libc::pollfd {
-                            fd: reader_pty_fd,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        },
-                        libc::pollfd {
-                            fd: reader_shutdown_receiver.as_raw_fd(),
-                            events: libc::POLLIN,
-                            revents: 0,
-                        },
-                    ];
-                    let poll_result = unsafe {
-                        libc::poll(poll_fds.as_mut_ptr(), poll_fds.len() as libc::nfds_t, -1)
-                    };
-                    if poll_result < 0 {
-                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                        {
-                            continue;
-                        }
-                        break;
-                    }
-                    if poll_fds[1].revents != 0 {
-                        break;
-                    }
-                    if poll_fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
-                        continue;
-                    }
-                }
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(len) => {
-                        let mut chunk = buf[..len].to_vec();
-                        loop {
-                            if thread_shutdown_requested.load(Ordering::Acquire) {
-                                return;
-                            }
-                            match pty_tx.try_send(chunk) {
-                                Ok(()) => break,
-                                Err(TrySendError::Disconnected(_)) => return,
-                                Err(TrySendError::Full(returned)) => {
-                                    chunk = returned;
-                                    std::thread::sleep(std::time::Duration::from_millis(1));
-                                }
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        let pty_io = PtyIo::start(master, output_ready)?;
 
         let pty_responses = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
         let mut terminal = Box::new(
@@ -234,15 +168,13 @@ impl TerminalBackend {
             snapshotter: GhosttySnapshotter::new()
                 .map_err(|error| std::io::Error::other(error.to_string()))?,
             master: Some(pair.master),
-            writer: Some(Box::new(writer)),
+            pty_io,
+            output: Vec::new(),
+            output_consumed: 0,
+            synchronized_since: None,
             child,
             #[cfg(unix)]
             process_group,
-            reader: Some(handle),
-            reader_shutdown_requested,
-            #[cfg(unix)]
-            reader_shutdown_signal: Some(reader_shutdown_signal),
-            pty_rx,
             pty_responses,
             input_cursor_target_file,
             input_cursor_bridge_ready: false,
@@ -256,12 +188,7 @@ impl TerminalBackend {
     }
 
     pub fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        let writer = self.writer.as_mut().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "terminal is shut down")
-        })?;
-        writer.write_all(data)?;
-        writer.flush()?;
-        Ok(())
+        self.pty_io.write(data)
     }
 
     pub fn shutdown(&mut self) {
@@ -293,16 +220,7 @@ impl TerminalBackend {
                 let _ = self.child.wait();
             }
         }
-        self.reader_shutdown_requested
-            .store(true, Ordering::Release);
-        #[cfg(unix)]
-        if let Some(mut signal) = self.reader_shutdown_signal.take() {
-            let _ = signal.write_all(&[1]);
-        }
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-        self.writer.take();
+        self.pty_io.shutdown();
         self.master.take();
         self.session_context_cache.borrow_mut().take();
         if let Some(path) = &self.input_cursor_target_file {
@@ -410,12 +328,12 @@ impl TerminalBackend {
     }
 
     pub fn bracketed_paste_mode(&mut self) -> bool {
-        let _ = self.process_pending();
+        let _ = self.process_output(OUTPUT_SLICE);
         self.terminal.mode(Mode::BRACKETED_PASTE).unwrap_or(false)
     }
 
     pub fn alternate_screen(&mut self) -> bool {
-        let _ = self.process_pending();
+        let _ = self.process_output(OUTPUT_SLICE);
         [
             Mode::ALT_SCREEN_LEGACY,
             Mode::ALT_SCREEN,
@@ -540,9 +458,7 @@ impl TerminalBackend {
 
     pub fn snapshot_renderable(&mut self) -> Option<RenderableContentOwned> {
         self.sync_terminal_palette().ok()?;
-        if self.process_pending().ok()? {
-            self.dirty = true;
-        }
+        self.process_output(OUTPUT_SLICE).ok()?;
         let snapshot = self.snapshotter.snapshot(&self.terminal).ok()?;
         crate::perf_trace::record_counter(
             "ghostty_snapshot_converted_rows",
@@ -556,18 +472,14 @@ impl TerminalBackend {
         if self.sync_terminal_palette().is_err() {
             return self.dirty;
         }
-        if self.process_pending().unwrap_or(false) {
-            self.dirty = true;
-        }
-        self.dirty
+        let _ = self.process_output(OUTPUT_SLICE);
+        self.dirty && self.synchronized_output_hold().is_none()
     }
 
     pub fn snapshot_renderable_if_dirty(&mut self) -> Option<RenderableContentOwned> {
         self.sync_terminal_palette().ok()?;
-        if self.process_pending().ok()? {
-            self.dirty = true;
-        }
-        if !self.dirty {
+        self.process_output(OUTPUT_SLICE).ok()?;
+        if !self.dirty || self.synchronized_output_hold().is_some() {
             return None;
         }
         self.dirty = false;
@@ -591,22 +503,48 @@ impl TerminalBackend {
             .unwrap_or_default()
     }
 
-    fn process_pending(&mut self) -> std::io::Result<bool> {
-        let mut processed = false;
+    pub fn process_output(&mut self, slice: Duration) -> std::io::Result<bool> {
+        let started = Instant::now();
         let mut processed_bytes = 0;
-        while processed_bytes < PTY_PROCESS_BUDGET_BYTES
-            && let Ok(data) = self.pty_rx.try_recv()
-        {
-            processed = true;
-            processed_bytes += data.len();
-            self.terminal.vt_write(&data);
+        loop {
+            if !self.has_pending_output() {
+                self.output_consumed = 0;
+                self.pty_io.take_incoming(&mut self.output);
+                if self.output.is_empty() {
+                    break;
+                }
+            }
+            let end = self.output.len().min(self.output_consumed + VT_CHUNK_BYTES);
+            self.terminal
+                .vt_write(&self.output[self.output_consumed..end]);
+            processed_bytes += end - self.output_consumed;
+            self.output_consumed = end;
+            self.dirty = true;
             let responses = std::mem::take(&mut *self.pty_responses.borrow_mut());
             for response in responses {
                 self.write(&response)?;
             }
+            if started.elapsed() >= slice {
+                break;
+            }
+        }
+        if self.terminal.mode(Mode::SYNC_OUTPUT).unwrap_or(false) {
+            self.synchronized_since.get_or_insert(started);
+        } else {
+            self.synchronized_since = None;
         }
         crate::perf_trace::record_counter("pty_processed_bytes", processed_bytes as u64);
-        Ok(processed)
+        Ok(processed_bytes > 0)
+    }
+
+    pub fn has_pending_output(&self) -> bool {
+        self.output_consumed < self.output.len()
+    }
+
+    pub fn synchronized_output_hold(&self) -> Option<Duration> {
+        let remaining =
+            SYNCHRONIZED_OUTPUT_TIMEOUT.saturating_sub(self.synchronized_since?.elapsed());
+        (self.dirty && !remaining.is_zero()).then_some(remaining)
     }
 
     fn sync_terminal_palette(&mut self) -> std::io::Result<()> {
