@@ -324,6 +324,7 @@ fn long_input_content(columns: usize) -> TerminalContent {
         cursor_col: 256,
         cursor_visible: true,
         display_offset: 0,
+        viewport_top: 0,
         colors: TerminalColors::default(),
         mouse: MouseMode::default(),
     }
@@ -358,6 +359,7 @@ fn multiline_semantic_input_content(rows: usize, columns: usize) -> TerminalCont
         cursor_col: columns as i32,
         cursor_visible: true,
         display_offset: 0,
+        viewport_top: 0,
         colors: TerminalColors::default(),
         mouse: MouseMode::default(),
     }
@@ -392,6 +394,7 @@ fn soft_wrapped_input_content(rows: usize, columns: usize) -> TerminalContent {
         cursor_col: columns as i32,
         cursor_visible: true,
         display_offset: 0,
+        viewport_top: 0,
         colors: TerminalColors::default(),
         mouse: MouseMode::default(),
     }

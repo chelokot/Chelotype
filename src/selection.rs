@@ -171,33 +171,33 @@ pub fn line_significant_len(line: &[TerminalCell]) -> usize {
     significant_len(line)
 }
 
-pub fn anchor_range_to_display(range: SelectionRange, display_offset: usize) -> SelectionRange {
+pub fn anchor_viewport_range(range: SelectionRange, viewport_top: usize) -> SelectionRange {
     SelectionRange {
         start: GridPoint {
-            row: range.start.row + display_offset,
+            row: range.start.row + viewport_top,
             column: range.start.column,
         },
         end: GridPoint {
-            row: range.end.row + display_offset,
+            row: range.end.row + viewport_top,
             column: range.end.column,
         },
     }
 }
 
-pub fn viewport_range_for_display(
+pub fn visible_range(
     range: SelectionRange,
-    display_offset: usize,
+    viewport_top: usize,
     viewport_rows: usize,
 ) -> Option<SelectionRange> {
-    let viewport_end = display_offset + viewport_rows;
-    if viewport_rows == 0 || range.start.row >= viewport_end || range.end.row < display_offset {
+    let viewport_end = viewport_top + viewport_rows;
+    if viewport_rows == 0 || range.start.row >= viewport_end || range.end.row < viewport_top {
         return None;
     }
-    let start = if range.start.row < display_offset {
+    let start = if range.start.row < viewport_top {
         GridPoint { row: 0, column: 0 }
     } else {
         GridPoint {
-            row: range.start.row - display_offset,
+            row: range.start.row - viewport_top,
             column: range.start.column,
         }
     };
@@ -208,7 +208,7 @@ pub fn viewport_range_for_display(
         }
     } else {
         GridPoint {
-            row: range.end.row - display_offset,
+            row: range.end.row - viewport_top,
             column: range.end.column,
         }
     };
@@ -541,20 +541,20 @@ mod tests {
             GridPoint { row: 14, column: 5 },
         );
         assert_eq!(
-            viewport_range_for_display(range, 10, 6),
+            visible_range(range, 10, 6),
             Some(SelectionRange::new(
                 GridPoint { row: 2, column: 3 },
                 GridPoint { row: 4, column: 5 },
             ))
         );
         assert_eq!(
-            viewport_range_for_display(range, 13, 6),
+            visible_range(range, 13, 6),
             Some(SelectionRange::new(
                 GridPoint { row: 0, column: 0 },
                 GridPoint { row: 1, column: 5 },
             ))
         );
-        assert_eq!(viewport_range_for_display(range, 20, 6), None);
+        assert_eq!(visible_range(range, 20, 6), None);
     }
 
     #[test]

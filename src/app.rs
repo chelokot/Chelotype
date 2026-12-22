@@ -25,8 +25,8 @@ use crate::links::Link;
 use crate::mouse::{MouseButton, MouseGridPosition};
 use crate::render::{RenderFrame, RenderPreedit, Renderer};
 use crate::selection::{
-    GridPoint, SelectionRange, anchor_range_to_display, find_text_range, line_range,
-    selected_text_with_metadata, viewport_range_for_display, word_range_at,
+    GridPoint, SelectionRange, anchor_viewport_range, find_text_range, line_range,
+    selected_text_with_metadata, visible_range, word_range_at,
 };
 use crate::snapshot::{
     write_canvas_pixels, write_render_frame_snapshot, write_snapshot_with_selection,
@@ -4592,6 +4592,7 @@ fn preview_render_frame(lines: &[&str], cursor: PreviewCursorTarget) -> RenderFr
         cursor_col: cursor.column,
         cursor_visible: true,
         display_offset: 0,
+        viewport_top: 0,
         colors: crate::terminal_grid::TerminalColors::default(),
         mouse: MouseMode::default(),
     };
@@ -5477,7 +5478,7 @@ fn visible_selection_for_content(
     content: &RenderableContentOwned,
     selection: Option<SelectionRange>,
 ) -> Option<SelectionRange> {
-    viewport_range_for_display(selection?, content.display_offset, content.lines.len())
+    visible_range(selection?, content.viewport_top, content.lines.len())
 }
 
 fn visible_selection_matching_text(
@@ -5489,11 +5490,8 @@ fn visible_selection_matching_text(
     let Some(expected_text) = expected_text else {
         return Some(visible);
     };
-    if text_for_viewport_selection(content, visible).as_deref() == Some(expected_text) {
-        Some(visible)
-    } else {
-        None
-    }
+    let visible_text = text_for_viewport_selection(content, visible)?;
+    expected_text.contains(&visible_text).then_some(visible)
 }
 
 fn visible_or_reanchored_selection(
@@ -5508,9 +5506,9 @@ fn visible_or_reanchored_selection(
     visible_selection_for_content(content, selection.get())?;
     let expected_text = expected_text?;
     let reanchored = find_text_range(&content.lines, expected_text)?;
-    selection.set(Some(anchor_range_to_display(
+    selection.set(Some(anchor_viewport_range(
         reanchored,
-        content.display_offset,
+        content.viewport_top,
     )));
     Some(reanchored)
 }
@@ -5642,7 +5640,7 @@ fn set_viewport_selection(
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     keyboard_selection.set(None);
-    selection.set(Some(anchor_range_to_display(range, content.display_offset)));
+    selection.set(Some(anchor_viewport_range(range, content.viewport_top)));
     *selection_text.borrow_mut() = text_for_viewport_selection(content, range);
     selection_dirty.raise();
 }
@@ -5743,7 +5741,7 @@ fn write_key_with_selection(
         row: viewport_selection.start.row.min(u16::MAX as usize) as u16,
     };
     let target_point = GridPoint {
-        row: viewport_selection.start.row + content.display_offset,
+        row: viewport_selection.start.row + content.viewport_top,
         column: viewport_selection.start.column,
     };
     let movement = if let Ok(true) = write_active_input_cursor_target(workspace, content, target) {
@@ -5928,7 +5926,7 @@ fn move_cursor_from_keyboard(
     let terminal_cursor = active_cursor_point(&content);
     let directed_focus = keyboard_selection
         .get()
-        .and_then(|range| range.viewport_focus(content.display_offset, content.lines.len()));
+        .and_then(|range| range.viewport_focus(content.viewport_top, content.lines.len()));
     let current_override = if cursor_move.selecting {
         directed_focus.or(terminal_cursor)
     } else {
@@ -5937,13 +5935,13 @@ fn move_cursor_from_keyboard(
     if !cursor_move.selecting
         && let Some(target) = keyboard_selection_collapse_target(
             selection.get(),
-            content.display_offset,
+            content.viewport_top,
             content.lines.len(),
             cursor_move.direction,
         )
     {
         let source = directed_focus.or(terminal_cursor).map(|point| GridPoint {
-            row: point.row + content.display_offset,
+            row: point.row + content.viewport_top,
             column: point.column,
         });
         clear_selection(
@@ -6802,7 +6800,7 @@ fn apply_interaction_effects(
                 keyboard_selection.set(None);
                 if let Some(range) = range {
                     if let Some(content) = content.borrow().as_ref() {
-                        selection.set(Some(anchor_range_to_display(range, content.display_offset)));
+                        selection.set(Some(anchor_viewport_range(range, content.viewport_top)));
                         *selection_text.borrow_mut() = text_for_viewport_selection(content, range);
                         selection_dirty.raise();
                     }
@@ -7481,6 +7479,7 @@ mod tests {
             cursor_col: 1,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -7682,6 +7681,7 @@ mod tests {
             cursor_col,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -7726,6 +7726,7 @@ mod tests {
             cursor_col: 2,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -7754,6 +7755,7 @@ mod tests {
             cursor_col: 8,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -7781,6 +7783,7 @@ mod tests {
             cursor_col,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -7829,6 +7832,43 @@ mod tests {
             command_block_output_text_at_rail(&content, metrics(), target, 3.0).as_deref(),
             Some("BLOCK_OUT_1\nBLOCK_OUT_2")
         );
+    }
+
+    #[test]
+    fn selection_stays_on_its_line_while_scrolling_through_identical_lines() {
+        use libghostty_vt::terminal::ScrollViewport;
+        let mut terminal = libghostty_vt::Terminal::new(libghostty_vt::TerminalOptions {
+            cols: 10,
+            rows: 6,
+            max_scrollback: 1_000_000,
+        })
+        .expect("terminal");
+        terminal.vt_write("same\r\n".repeat(40).as_bytes());
+        let mut snapshotter = crate::ghostty_snapshot::GhosttySnapshotter::new().expect("snapshot");
+        let mut visible_rows = |terminal: &libghostty_vt::Terminal<'static, 'static>,
+                                selection: &std::rc::Rc<
+            std::cell::Cell<Option<SelectionRange>>,
+        >| {
+            let content = snapshotter.snapshot(terminal).expect("content");
+            let text = selection.get().map(|_| "same");
+            if selection.get().is_none() {
+                let line = SelectionRange::new(
+                    GridPoint { row: 2, column: 0 },
+                    GridPoint { row: 2, column: 4 },
+                );
+                selection.set(Some(anchor_viewport_range(line, content.viewport_top)));
+            }
+            visible_or_reanchored_selection(&content, selection, text).map(|range| range.start.row)
+        };
+        let selection = std::rc::Rc::default();
+        assert_eq!(visible_rows(&terminal, &selection), Some(2));
+        terminal.scroll_viewport(ScrollViewport::Delta(-3));
+        assert_eq!(visible_rows(&terminal, &selection), Some(5));
+        terminal.scroll_viewport(ScrollViewport::Delta(-1));
+        assert_eq!(visible_rows(&terminal, &selection), None);
+        terminal.scroll_viewport(ScrollViewport::Bottom);
+        terminal.vt_write(b"same\r\n");
+        assert_eq!(visible_rows(&terminal, &selection), Some(1));
     }
 
     #[test]
