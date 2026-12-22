@@ -232,7 +232,10 @@ impl TerminalWorkspace {
         size: Option<ScreenSize>,
     ) -> io::Result<TabId> {
         let title = target.title();
-        let command = target.command_with_size(size);
+        let directory = (self.active_tab().launch_target == target)
+            .then(|| self.active_pane().working_directory())
+            .flatten();
+        let command = target.command_in(directory.as_deref(), size);
         self.add_titled_tab_with_target_size(title, command, target, size)
     }
 
@@ -298,7 +301,11 @@ impl TerminalWorkspace {
     }
 
     pub fn split_shell_active_with_size(&mut self, size: Option<ScreenSize>) -> io::Result<PaneId> {
-        let command = crate::shell::default_shell_command_with_size(size);
+        let directory = self.active_pane().working_directory();
+        let command = self
+            .active_tab()
+            .launch_target
+            .command_in(directory.as_deref(), size);
         let id = self.split_active_with_size(command, size)?;
         if let Some(size) = size {
             self.resize_active_tab(size)?;

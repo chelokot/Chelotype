@@ -42,14 +42,18 @@ impl LaunchTarget {
     }
 
     pub fn command_with_size(&self, size: Option<ScreenSize>) -> CommandBuilder {
+        self.command_in(None, size)
+    }
+
+    pub fn command_in(&self, directory: Option<&str>, size: Option<ScreenSize>) -> CommandBuilder {
         match self {
-            Self::Host => shell_command(size),
+            Self::Host => crate::shell::default_shell_command_in(directory, size),
             Self::Distrobox {
                 name,
                 has_unshared_groups,
-            } => distrobox_command(name, *has_unshared_groups, size),
-            Self::Toolbox { name } => podman_exec_command(name, true, size),
-            Self::Podman { name } => podman_exec_command(name, false, size),
+            } => distrobox_command(name, *has_unshared_groups, directory, size),
+            Self::Toolbox { name } => podman_exec_command(name, true, directory, size),
+            Self::Podman { name } => podman_exec_command(name, false, directory, size),
         }
     }
 }
@@ -132,13 +136,10 @@ fn select_startup_launch_target(
         .unwrap_or(LaunchTarget::Host)
 }
 
-fn shell_command(size: Option<ScreenSize>) -> CommandBuilder {
-    crate::shell::default_shell_command_with_size(size)
-}
-
 fn distrobox_command(
     name: &str,
     has_unshared_groups: bool,
+    directory: Option<&str>,
     size: Option<ScreenSize>,
 ) -> CommandBuilder {
     let mut command = crate::host::command_builder_with_size("distrobox", size);
@@ -158,13 +159,14 @@ fn distrobox_command(
         command.arg(format!("--chdir={directory}"));
     }
     append_input_cursor_target_env(&mut command);
-    command.args(crate::shell::default_shell_argv());
+    command.args(crate::shell::default_shell_argv(directory));
     command
 }
 
 fn podman_exec_command(
     name: &str,
     is_toolbox_like: bool,
+    directory: Option<&str>,
     size: Option<ScreenSize>,
 ) -> CommandBuilder {
     let mut command = crate::host::command_builder_with_size("/bin/sh", size);
@@ -185,7 +187,7 @@ fn podman_exec_command(
     }
     exec.push_str(&shell_quote(name));
     exec.push(' ');
-    exec.push_str(&crate::shell::default_shell_command_line());
+    exec.push_str(&crate::shell::default_shell_command_line(directory));
     command.arg(exec);
     command
 }

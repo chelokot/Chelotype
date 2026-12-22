@@ -96,20 +96,25 @@ function __chelotype_signal_ready --on-event fish_prompt
     string join ' ' -- $capabilities > "$CHELOTYPE_CURSOR_TARGET_FILE"
 end"#;
 
+const ENTER_DIRECTORY: &str = r#"cd -- "$0" 2>/dev/null; exec "$@""#;
+
 pub fn default_shell_command() -> CommandBuilder {
-    default_shell_command_with_size(None)
+    default_shell_command_in(None, None)
 }
 
-pub fn default_shell_command_with_size(size: Option<ScreenSize>) -> CommandBuilder {
-    shell_command_for_path_with_size(&default_shell_path(), size)
+pub fn default_shell_command_in(
+    directory: Option<&str>,
+    size: Option<ScreenSize>,
+) -> CommandBuilder {
+    shell_command_for_path(&default_shell_path(), directory, size)
 }
 
-pub fn default_shell_argv() -> Vec<String> {
-    shell_argv_for_path(&default_shell_path())
+pub fn default_shell_argv(directory: Option<&str>) -> Vec<String> {
+    shell_argv_for_path(&default_shell_path(), directory)
 }
 
-pub fn default_shell_command_line() -> String {
-    default_shell_argv()
+pub fn default_shell_command_line(directory: Option<&str>) -> String {
+    default_shell_argv(directory)
         .iter()
         .map(|argument| shell_quote(argument))
         .collect::<Vec<_>>()
@@ -145,8 +150,12 @@ fn resolve_default_shell(
         .to_string()
 }
 
-fn shell_command_for_path_with_size(path: &str, size: Option<ScreenSize>) -> CommandBuilder {
-    let argv = shell_argv_for_path(path);
+fn shell_command_for_path(
+    path: &str,
+    directory: Option<&str>,
+    size: Option<ScreenSize>,
+) -> CommandBuilder {
+    let argv = shell_argv_for_path(path, directory);
     let mut command = crate::host::command_builder_with_size(&argv[0], size);
     command.args(&argv[1..]);
     if is_fish_path(path) {
@@ -155,15 +164,20 @@ fn shell_command_for_path_with_size(path: &str, size: Option<ScreenSize>) -> Com
     command
 }
 
-fn shell_argv_for_path(path: &str) -> Vec<String> {
-    if is_fish_path(path) {
-        return vec![
-            path.to_string(),
-            "--init-command".to_string(),
-            FISH_CHELOTYPE_INIT.to_string(),
-        ];
-    }
-    vec![path.to_string()]
+fn shell_argv_for_path(path: &str, directory: Option<&str>) -> Vec<String> {
+    let enter_directory = directory
+        .map(|directory| ["/bin/sh", "-c", ENTER_DIRECTORY, directory])
+        .into_iter()
+        .flatten();
+    let init = is_fish_path(path)
+        .then_some(["--init-command", FISH_CHELOTYPE_INIT])
+        .into_iter()
+        .flatten();
+    enter_directory
+        .chain([path])
+        .chain(init)
+        .map(str::to_string)
+        .collect()
 }
 
 fn is_fish_path(path: &str) -> bool {
@@ -221,13 +235,29 @@ mod tests {
     }
 
     #[test]
+    fn shell_starts_in_the_directory_or_stays_when_it_is_gone() {
+        let working_directory = |directory: &str| {
+            let argv = shell_argv_for_path("/bin/pwd", Some(directory));
+            let output = Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir("/usr")
+                .env_remove("PWD")
+                .output()
+                .expect("run in directory");
+            String::from_utf8(output.stdout).expect("directory")
+        };
+        assert_eq!(working_directory("/dev"), "/dev\n");
+        assert_eq!(working_directory("/no such directory"), "/usr\n");
+    }
+
+    #[test]
     fn bash_is_last_resort() {
         assert_eq!(resolve_default_shell(None, None, |_| false), "/bin/bash");
     }
 
     #[test]
     fn fish_command_installs_chelotype_undo_redo_bindings() {
-        let command = shell_command_for_path_with_size("/usr/bin/fish", None);
+        let command = shell_command_for_path("/usr/bin/fish", None, None);
         let argv = command
             .get_argv()
             .iter()
@@ -250,7 +280,7 @@ mod tests {
 
     #[test]
     fn non_fish_command_is_not_modified() {
-        let command = shell_command_for_path_with_size("/bin/bash", None);
+        let command = shell_command_for_path("/bin/bash", None, None);
         let argv = command
             .get_argv()
             .iter()
@@ -263,7 +293,7 @@ mod tests {
 
     #[test]
     fn shell_command_line_quotes_fish_init_for_container_exec() {
-        let line = shell_argv_for_path("/usr/bin/fish")
+        let line = shell_argv_for_path("/usr/bin/fish", None)
             .iter()
             .map(|argument| shell_quote(argument))
             .collect::<Vec<_>>()

@@ -3,6 +3,7 @@ use crate::ghostty_snapshot::GhosttySnapshotter;
 use crate::mouse::MouseGridPosition;
 use crate::pty_io::{EventSignal, PtyIo};
 pub use crate::terminal_grid::{MouseMode, TerminalContent as RenderableContentOwned};
+use crate::working_directory::WorkingDirectory;
 use libghostty_vt::terminal::{CompressionMode, CompressionResult, Mode, ScrollViewport};
 use libghostty_vt::{Terminal, TerminalOptions};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -75,6 +76,7 @@ pub struct TerminalBackend {
     #[cfg(unix)]
     process_group: Option<libc::pid_t>,
     pty_responses: Rc<RefCell<Vec<Vec<u8>>>>,
+    working_directory: Rc<RefCell<WorkingDirectory>>,
     input_cursor_target_file: Option<PathBuf>,
     input_cursor_bridge_ready: bool,
     input_native_click: bool,
@@ -145,6 +147,7 @@ impl TerminalBackend {
         let pty_io = PtyIo::start(master, output_ready)?;
 
         let pty_responses = Rc::new(RefCell::new(Vec::<Vec<u8>>::new()));
+        let working_directory = Rc::new(RefCell::new(WorkingDirectory::default()));
         let mut terminal = Box::new(
             Terminal::new(TerminalOptions {
                 cols: size.cols,
@@ -158,6 +161,15 @@ impl TerminalBackend {
                 let pty_responses = pty_responses.clone();
                 move |_terminal, data| {
                     pty_responses.borrow_mut().push(data.to_vec());
+                }
+            })
+            .map_err(|error| std::io::Error::other(error.to_string()))?
+            .on_pwd_changed({
+                let working_directory = working_directory.clone();
+                move |terminal| {
+                    working_directory
+                        .borrow_mut()
+                        .report(terminal.pwd().unwrap_or_default());
                 }
             })
             .map_err(|error| std::io::Error::other(error.to_string()))?;
@@ -178,6 +190,7 @@ impl TerminalBackend {
             #[cfg(unix)]
             process_group,
             pty_responses,
+            working_directory,
             input_cursor_target_file,
             input_cursor_bridge_ready: false,
             input_native_click: false,
@@ -187,6 +200,10 @@ impl TerminalBackend {
             session_context_cache: RefCell::new(None),
             dirty: true,
         })
+    }
+
+    pub fn working_directory(&self) -> Option<String> {
+        self.working_directory.borrow().path().map(str::to_owned)
     }
 
     pub fn write(&mut self, data: &[u8]) -> std::io::Result<()> {

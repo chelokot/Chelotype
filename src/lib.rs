@@ -30,6 +30,7 @@ pub mod terminal_grid;
 pub mod terminal_palette;
 pub mod text_width;
 pub mod trace_sink;
+pub mod working_directory;
 pub mod workspace;
 pub mod workspace_render;
 
