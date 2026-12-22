@@ -66,6 +66,8 @@ fn isolated_gui_command(program: &str) -> Command {
     let mut command = Command::new(program);
     command.env_remove("FLATPAK_ID");
     command.env("GTK_A11Y", "none");
+    command.env("LIBGL_ALWAYS_SOFTWARE", "1");
+    command.env("GTK_IM_MODULE", "gtk-im-context-simple");
     command.env("CHELOTYPE_CONFIG_DIR", e2e_env_dir);
     command.env("XDG_CONFIG_HOME", e2e_env_dir);
     command.env("HOME", e2e_env_dir);
@@ -3912,9 +3914,9 @@ sleep 0.2
 xdotool type --window "$window_id" --delay 2 "python3 $fixture"
 xdotool key --window "$window_id" Return
 sleep 0.3
-xdotool key --window "$window_id" F1
-xdotool key --window "$window_id" F2
-xdotool key --window "$window_id" F12
+xdotool key --window "$window_id" 67
+xdotool key --window "$window_id" 68
+xdotool key --window "$window_id" 96
 xdotool key --window "$window_id" Insert
 xdotool key --window "$window_id" Page_Up
 xdotool key --window "$window_id" Page_Down
