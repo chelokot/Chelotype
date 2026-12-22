@@ -4,7 +4,7 @@ use crate::mouse::MouseGridPosition;
 use crate::pty_io::EventSignal;
 use portable_pty::CommandBuilder;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TabId(u64);
@@ -50,6 +50,7 @@ pub struct TerminalWorkspace {
     next_tab_id: u64,
     next_pane_id: u64,
     output_ready: EventSignal,
+    output_interrupted_at: Option<Instant>,
 }
 
 struct TerminalTab {
@@ -66,7 +67,9 @@ struct TerminalPane {
     width_weight: u32,
 }
 
-const VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(4);
+const MIN_VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(4);
+const MAX_VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(24);
+const OUTPUT_TO_FRAME_TIME_RATIO: u32 = 4;
 const BACKGROUND_OUTPUT_SLICE: Duration = Duration::from_millis(1);
 const DEFAULT_PANE_WEIGHT: u32 = 1;
 const COMFORTABLE_MIN_PANE_COLS: usize = 8;
@@ -126,6 +129,7 @@ impl TerminalWorkspace {
             next_tab_id: 2,
             next_pane_id: 2,
             output_ready,
+            output_interrupted_at: None,
         })
     }
 
@@ -143,13 +147,19 @@ impl TerminalWorkspace {
 
     pub fn process_output(&mut self) -> bool {
         self.output_ready.clear();
+        let visible_slice =
+            self.output_interrupted_at
+                .map_or(MIN_VISIBLE_OUTPUT_SLICE, |interrupted_at| {
+                    (interrupted_at.elapsed() * OUTPUT_TO_FRAME_TIME_RATIO)
+                        .clamp(MIN_VISIBLE_OUTPUT_SLICE, MAX_VISIBLE_OUTPUT_SLICE)
+                });
         let active_tab = self.active_tab;
         let mut visible_output = false;
         let mut pending = false;
         for tab in &mut self.tabs {
             let visible = tab.id == active_tab;
             let slice = if visible {
-                VISIBLE_OUTPUT_SLICE
+                visible_slice
             } else {
                 BACKGROUND_OUTPUT_SLICE
             };
@@ -159,6 +169,7 @@ impl TerminalWorkspace {
                 pending |= pane.backend.has_pending_output();
             }
         }
+        self.output_interrupted_at = pending.then(Instant::now);
         if pending {
             self.output_ready.raise();
         }

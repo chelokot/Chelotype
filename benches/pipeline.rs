@@ -9,7 +9,7 @@ use chelotype::terminal_grid::{
     MouseMode, TerminalCell, TerminalColors, TerminalContent, TerminalLineMetadata,
     TerminalSemanticPrompt,
 };
-use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use libghostty_vt::{Terminal, TerminalOptions};
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,26 @@ fn build_dense_large_core() -> (Terminal<'static, 'static>, GhosttySnapshotter) 
         .snapshot(&terminal)
         .expect("initial large snapshot");
     (terminal, snapshotter)
+}
+
+fn bench_vt_throughput(c: &mut Criterion) {
+    let mut group = c.benchmark_group("vt_throughput");
+    group.sample_size(10);
+    for (name, line) in [
+        ("plain", "the quick brown fox jumps over the lazy dog\r\n"),
+        (
+            "colored",
+            "the \x1b[38;5;42mquick\x1b[0m brown \x1b[1;31mfox\x1b[0m jumps over\r\n",
+        ),
+    ] {
+        let output = line.repeat(1024 * 1024 / line.len());
+        group.throughput(Throughput::Bytes(output.len() as u64));
+        group.bench_function(name, |b| {
+            let (mut terminal, _) = build_dense_large_core();
+            b.iter(|| terminal.vt_write(output.as_bytes()));
+        });
+    }
+    group.finish();
 }
 
 fn bench_incremental_snapshot(c: &mut Criterion) {
@@ -432,6 +452,7 @@ fn percentile(samples: &[Duration], percentile: usize) -> Duration {
 
 criterion_group!(
     pipeline,
+    bench_vt_throughput,
     bench_incremental_snapshot,
     bench_full_pipeline_keyrepeat,
     bench_full_pipeline_latency_guard,
