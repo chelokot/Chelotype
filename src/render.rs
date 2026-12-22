@@ -703,6 +703,7 @@ mod tests {
             cursor_col: 3,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -728,6 +729,7 @@ mod tests {
             cursor_col: 0,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -770,6 +772,7 @@ mod tests {
             cursor_col: 3,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -809,6 +812,7 @@ mod tests {
             cursor_col: 3,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -843,6 +847,7 @@ mod tests {
             cursor_col: 2,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };
@@ -881,6 +886,7 @@ mod tests {
             cursor_col: 1,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };

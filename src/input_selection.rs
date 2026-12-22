@@ -1,9 +1,7 @@
 use crate::backend::RenderableContentOwned;
 use crate::input::{CursorDirection, CursorUnit};
 use crate::mouse::MouseGridPosition;
-use crate::selection::{
-    GridPoint, SelectionRange, line_significant_len, viewport_range_for_display,
-};
+use crate::selection::{GridPoint, SelectionRange, line_significant_len, visible_range};
 use crate::terminal_grid::{
     TerminalCell, TerminalLine, TerminalSemanticContent, TerminalSemanticPrompt,
 };
@@ -15,8 +13,8 @@ pub struct DirectedSelectionRange {
 }
 
 impl DirectedSelectionRange {
-    pub fn viewport_focus(self, display_offset: usize, viewport_rows: usize) -> Option<GridPoint> {
-        viewport_point_for_display(self.focus, display_offset, viewport_rows)
+    pub fn viewport_focus(self, viewport_top: usize, viewport_rows: usize) -> Option<GridPoint> {
+        visible_point(self.focus, viewport_top, viewport_rows)
     }
 
     pub fn range(self) -> Option<SelectionRange> {
@@ -313,11 +311,11 @@ fn cursor_boundary_is_wide_spacer(
 
 pub fn keyboard_selection_collapse_target(
     selection: Option<SelectionRange>,
-    display_offset: usize,
+    viewport_top: usize,
     viewport_rows: usize,
     direction: CursorDirection,
 ) -> Option<GridPoint> {
-    let range = viewport_range_for_display(selection?, display_offset, viewport_rows)?;
+    let range = visible_range(selection?, viewport_top, viewport_rows)?;
     Some(match direction {
         CursorDirection::Left => range.start,
         CursorDirection::Right => range.end,
@@ -347,11 +345,11 @@ pub fn directed_selection_for_target(
     let cursor_row = usize::try_from(content.cursor_line).ok()?;
     let cursor_column = usize::try_from(content.cursor_col).ok()?;
     let cursor = GridPoint {
-        row: cursor_row + content.display_offset,
+        row: cursor_row + content.viewport_top,
         column: cursor_column,
     };
     let target = GridPoint {
-        row: usize::from(target.row) + content.display_offset,
+        row: usize::from(target.row) + content.viewport_top,
         column: usize::from(target.column),
     };
     let anchor = existing_directed
@@ -395,11 +393,11 @@ pub fn keyboard_cursor_bytes(
     if let Some(current) = current
         && let Some(bytes) = cursor_movement_bytes_between_points(
             GridPoint {
-                row: current.row + content.display_offset,
+                row: current.row + content.viewport_top,
                 column: current.column,
             },
             GridPoint {
-                row: usize::from(target.row) + content.display_offset,
+                row: usize::from(target.row) + content.viewport_top,
                 column: usize::from(target.column),
             },
         )
@@ -442,17 +440,13 @@ pub fn cursor_movement_bytes_between_points(
     Some(bytes)
 }
 
-fn viewport_point_for_display(
-    point: GridPoint,
-    display_offset: usize,
-    viewport_rows: usize,
-) -> Option<GridPoint> {
-    let viewport_end = display_offset + viewport_rows;
-    if point.row < display_offset || point.row >= viewport_end {
+fn visible_point(point: GridPoint, viewport_top: usize, viewport_rows: usize) -> Option<GridPoint> {
+    let viewport_end = viewport_top + viewport_rows;
+    if point.row < viewport_top || point.row >= viewport_end {
         return None;
     }
     Some(GridPoint {
-        row: point.row - display_offset,
+        row: point.row - viewport_top,
         column: point.column,
     })
 }
@@ -1050,6 +1044,7 @@ mod tests {
             cursor_col,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -1091,6 +1086,7 @@ mod tests {
             cursor_col,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -1126,6 +1122,7 @@ mod tests {
             cursor_col,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         }
@@ -1471,6 +1468,7 @@ mod tests {
             cursor_col: 8,
             cursor_visible: true,
             display_offset: 0,
+            viewport_top: 0,
             colors: TerminalColors::default(),
             mouse: MouseMode::default(),
         };

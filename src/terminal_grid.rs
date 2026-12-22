@@ -211,6 +211,7 @@ pub struct TerminalContent {
     pub cursor_col: i32,
     pub cursor_visible: bool,
     pub display_offset: usize,
+    pub viewport_top: usize,
     pub colors: TerminalColors,
     pub mouse: MouseMode,
 }

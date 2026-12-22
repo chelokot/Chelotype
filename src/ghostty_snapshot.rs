@@ -106,6 +106,7 @@ impl GhosttySnapshotter {
             cursor_line,
             cursor_col,
             cursor_visible,
+            viewport_top: scrollbar.offset as usize,
             display_offset: scrollbar
                 .total
                 .saturating_sub(scrollbar.len)
