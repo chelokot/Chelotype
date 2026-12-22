@@ -4003,6 +4003,11 @@ fn gtk_e2e_starts_first_tab_in_available_toolbox_container_under_xvfb() {
     std::fs::create_dir_all(&snapshot_dir).expect("snapshot dir");
     let config_dir = dir.join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
+    std::fs::write(
+        config_dir.join("config"),
+        "first_launch_preferences_shown=true\n",
+    )
+    .expect("container startup config");
     let tab_trace = dir.join("tabs.env");
 
     let script = r#"
@@ -8237,6 +8242,11 @@ fn gtk_e2e_opens_settings_with_keyboard_shortcut_under_xvfb() {
     std::fs::create_dir_all(&dir).expect("settings e2e dir");
     let config_dir = dir.join("config");
     std::fs::create_dir_all(&config_dir).expect("config dir");
+    std::fs::write(
+        config_dir.join("config"),
+        "first_launch_preferences_shown=true\nstartup_launch_target=host\n",
+    )
+    .expect("settings e2e config");
 
     let script = r#"
 set -euo pipefail
