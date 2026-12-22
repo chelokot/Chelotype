@@ -5,3 +5,4 @@ target
 build-dir/
 repo/
 *.local.yml
+*.core

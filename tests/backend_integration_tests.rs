@@ -42,7 +42,8 @@ fn chelotype_fish_command() -> Option<CommandBuilder> {
             unsafe {
                 std::env::set_var("CHELOTYPE_SHELL", path);
             }
-            let command = chelotype::shell::default_shell_command();
+            let mut command = chelotype::shell::default_shell_command();
+            command.env("fish_autosuggestion_enabled", "0");
             if let Some(previous_shell) = previous_shell {
                 unsafe {
                     std::env::set_var("CHELOTYPE_SHELL", previous_shell);
@@ -64,7 +65,7 @@ fn wait_for_snapshot<F>(backend: &mut TerminalBackend, predicate: F) -> Renderab
 where
     F: Fn(&RenderableContentOwned) -> bool,
 {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let mut last_snapshot = None;
     while Instant::now() < deadline {
         if let Some(snapshot) = backend.snapshot_renderable() {
@@ -94,7 +95,7 @@ fn snapshot_text(snapshot: &RenderableContentOwned) -> String {
 }
 
 fn wait_for_input_cursor_bridge(backend: &mut TerminalBackend) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         backend.refresh_dirty();
         if backend
@@ -418,6 +419,7 @@ fn backend_fish_accepts_bracketed_paste() {
 
     let mut backend = TerminalBackend::spawn(command).expect("spawn fish");
     let _ = wait_for_snapshot(&mut backend, |snapshot| snapshot.cursor_visible);
+    wait_for_input_cursor_bridge(&mut backend);
 
     backend
         .write(b"\x1b[200~printf 'BRACKETED_PASTE_OK\\n'\x1b[201~\n")

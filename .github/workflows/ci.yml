@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y fish libadwaita-1-dev libgtk-4-dev zsh \
             xvfb xauth xdotool imagemagick dbus-x11 python3 \
             zsh-autosuggestions zsh-syntax-highlighting tmux neovim weston \
-            fonts-dejavu-core fonts-liberation libgl1-mesa-dri qemu-user
+            fonts-dejavu-core fonts-liberation libgl1-mesa-dri
 
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
@@ -43,11 +43,17 @@ jobs:
 
       - name: Run on a baseline x86-64 CPU
         run: |
-          CHELOTYPE_HEADLESS=1 \
-          CHELOTYPE_SNAPSHOT_DIR="$(mktemp -d)" \
-          CHELOTYPE_HEADLESS_ACTIONS=$'printf \'%s%s\\n\' BASELINE_ CPU_OK\n' \
-          CHELOTYPE_HEADLESS_EXPECT=BASELINE_CPU_OK \
-            qemu-x86_64 -cpu qemu64 target/debug/chelotype
+          docker run --rm \
+            --volume "$PWD/target/debug/chelotype:/chelotype:ro" \
+            --env CHELOTYPE_HEADLESS=1 \
+            --env CHELOTYPE_SNAPSHOT_DIR=/tmp \
+            --env CHELOTYPE_HEADLESS_ACTIONS=$'printf \'%s%s\\n\' BASELINE_ CPU_OK\n' \
+            --env CHELOTYPE_HEADLESS_EXPECT=BASELINE_CPU_OK \
+            ubuntu:26.04 bash -c '
+              apt-get update -qq
+              apt-get install -qq --no-install-recommends libadwaita-1-0 qemu-user zsh >/dev/null
+              qemu-x86_64 -cpu qemu64 /chelotype
+            '
 
       - name: Check Flatpak release linkage
         run: scripts/with-zig.sh cargo build --release --locked --features libghostty-vt/link-dynamic

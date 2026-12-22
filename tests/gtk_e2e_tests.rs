@@ -65,6 +65,9 @@ fn isolated_gui_command(program: &str) -> Command {
     });
     let mut command = Command::new(program);
     command.env_remove("FLATPAK_ID");
+    command.env("GTK_A11Y", "none");
+    command.env("LIBGL_ALWAYS_SOFTWARE", "1");
+    command.env("GTK_IM_MODULE", "gtk-im-context-simple");
     command.env("CHELOTYPE_CONFIG_DIR", e2e_env_dir);
     command.env("XDG_CONFIG_HOME", e2e_env_dir);
     command.env("HOME", e2e_env_dir);
@@ -1151,7 +1154,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'SCREENSHOT_OK\n'"
 xdotool key --window "$window_id" Return
@@ -1273,7 +1276,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf '\033[38;2;255;0;0mPIXEL_RED_OK\033[0m\n'; printf 'PIXEL_DONE\n'"
 xdotool key --window "$window_id" Return
@@ -1381,7 +1384,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf '\033]133;A\007CB_PROMPT\033]133;B\007\n\033]133;C\007CB_OUTPUT\nCB_DONE\n\033]133;D;0\007\033]133;A\007NEXT_PROMPT\n'"
 xdotool key --window "$window_id" Return
@@ -1441,7 +1444,7 @@ line_height="$(sed -n 's/^line_height=\([0-9.][0-9.]*\)$/\1/p' "$geometry_trace"
 rail_x="$(awk -v canvas_x="$canvas_x" 'BEGIN { printf "%d", canvas_x + 6 }')"
 rail_y="$(awk -v canvas_y="$canvas_y" -v row="$marker_row" -v line="$line_height" 'BEGIN { printf "%d", canvas_y + ((row + 0.5) * line) }')"
 echo "command block rail click window=$window_id row=$marker_row at=$rail_x,$rail_y" >&2
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 eval "$(xdotool getwindowgeometry --shell "$window_id")"
 rail_root_x="$(awk -v left="$X" -v x="$rail_x" 'BEGIN { printf "%d", left + x }')"
 rail_root_y="$(awk -v top="$Y" -v y="$rail_y" 'BEGIN { printf "%d", top + y }')"
@@ -1593,7 +1596,7 @@ wait_latest_contains_wrapped_output() {
     [ -n "$latest" ] && cat "$latest" >&2
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 1 "printf '\033]133;A\007CB_PROMPT\033]133;B\007\n\033]133;C\007CB_WRAP_0123456789_abcdefghijklmnopqrstuvwxyz_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_tail\n\033]133;D;0\007\033]133;A\007NEXT_PROMPT\n'"
 xdotool key --window "$window_id" Return
@@ -1770,7 +1773,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf '\033[38;2;255;0;0mA\033[0m\033[38;2;102;102;102m \033[38;2;0;255;0mB\033[0m\n'; printf 'GRID_SPACE_DONE\n'"
 xdotool key --window "$window_id" Return
@@ -1911,7 +1914,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 1 "python3 -c \"for n in range(1, 61): print(f'SMOOTH_SCROLL_{n}')\""
 xdotool key --window "$window_id" Return
@@ -2136,7 +2139,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 1 "printf 'SCROLL_BOTTOM_READY\n'"
 xdotool key --window "$window_id" Return
@@ -2250,7 +2253,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 1 "python3 -c \"for n in range(1, 61): print(f'DIRECT_SCROLL_{n}')\""
 xdotool key --window "$window_id" Return
@@ -2376,7 +2379,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "abc def"
 for _ in {1..100}; do
@@ -2544,7 +2547,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "blink"
 sleep 0.15
@@ -2691,7 +2694,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 'echo XDO_E2E_OK'
 xdotool key --window "$window_id" Return
@@ -2787,7 +2790,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 latest_txt() {
     ls -t "$snapshot_dir"/*.txt 2>/dev/null | head -n 1
@@ -2928,7 +2931,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 
 wait_latest_text() {
@@ -3034,7 +3037,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 
 wait_latest_text() {
@@ -3159,7 +3162,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 
 latest_render() {
@@ -3365,7 +3368,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.35
 xdotool keydown --window "$window_id" a
 sleep 10
@@ -3634,7 +3637,7 @@ wait_latest_contains_only() {
     [ -n "$latest" ] && sed -n '1,10p' "$latest" >&2
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'TAB_ONE_ACTIVE\n'"
 xdotool key --window "$window_id" Return
@@ -3759,7 +3762,7 @@ wait_for_two_tabs() {
     cat "$tab_trace" >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool key --window "$window_id" ctrl+shift+t
 wait_for_two_tabs
@@ -3906,14 +3909,14 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "python3 $fixture"
 xdotool key --window "$window_id" Return
 sleep 0.3
-xdotool key --window "$window_id" F1
-xdotool key --window "$window_id" F2
-xdotool key --window "$window_id" F12
+xdotool key --window "$window_id" 67
+xdotool key --window "$window_id" 68
+xdotool key --window "$window_id" 96
 xdotool key --window "$window_id" Insert
 xdotool key --window "$window_id" Page_Up
 xdotool key --window "$window_id" Page_Down
@@ -4047,7 +4050,7 @@ if ! grep -F 'enter	fedora-toolbox-latest' "$toolbox_log" >/dev/null 2>&1; then
     cat "$toolbox_log" >&2 || true
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'TOOLBOX_STARTUP_OK\n'"
 xdotool key --window "$window_id" Return
@@ -4170,7 +4173,7 @@ wait_container_tab() {
     done
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 eval "$(xdotool getwindowgeometry --shell "$window_id")"
 launch_x="$(trace_value launch_menu_x)"
@@ -4379,7 +4382,7 @@ open_toolbox_from_launcher() {
 start_app "$first_snapshot_dir" "$first_tab_trace"
 trap 'kill "$app_pid" 2>/dev/null || true; for _ in {1..40}; do kill -0 "$app_pid" 2>/dev/null || break; sleep 0.05; done; kill -KILL "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true' EXIT
 wait_window "$first_tab_trace"
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 wait_trace_contains "$first_tab_trace" 'tab_count=1' 'tab_0_launch_target=host'
 open_toolbox_from_launcher "$first_tab_trace"
@@ -4548,7 +4551,7 @@ middle_click_tab() {
     xdotool mousemove "$target_x" "$target_y"
     xdotool click 2
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'MIDDLE_TAB_ONE\n'"
 xdotool key --window "$window_id" Return
@@ -4654,7 +4657,7 @@ wait_latest_contains_only() {
     [ -n "$latest" ] && sed -n '1,12p' "$latest" >&2
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "tab_one_live_input"
 wait_latest_contains_only '❯ tab_one_live_input' 'tab_two_live_input'
@@ -4754,7 +4757,7 @@ wait_contains() {
     find "$snapshot_dir" -maxdepth 1 -type f -print >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'GTK_SPLIT_LEFT\n'"
 xdotool key --window "$window_id" Return
@@ -4892,7 +4895,7 @@ wait_workspace_has_split() {
     find "$snapshot_dir" -maxdepth 1 -type f -print >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'GTK_SPLIT_IDLE_LEFT\n'"
 xdotool key --window "$window_id" Return
@@ -5014,7 +5017,7 @@ wait_contains() {
     find "$snapshot_dir" -maxdepth 1 -type f -print >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'GTK_SPLIT_CLICK_LEFT_BEFORE\n'"
 xdotool key --window "$window_id" Return
@@ -5166,7 +5169,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool key --window "$window_id" ctrl+shift+e
 xdotool keyup --window "$window_id" Control_L || true
@@ -5363,7 +5366,7 @@ wait_contains() {
     find "$snapshot_dir" -maxdepth 1 -type f -print >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'LEFT_SPLIT_SELECTION\n'"
 xdotool key --window "$window_id" Return
@@ -5538,7 +5541,7 @@ wait_contains() {
     find "$snapshot_dir" -maxdepth 1 -type f -print >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'SPLIT_RESIZE_LEFT\n'"
 xdotool key --window "$window_id" Return
@@ -5704,7 +5707,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'MOUSE_SELECT_OK\n'"
 xdotool key --window "$window_id" Return
@@ -5837,7 +5840,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 eval "$(xdotool getwindowgeometry --shell "$window_id")"
 xdotool mousemove "$((X + 100))" "$((Y + 100))"
@@ -5872,7 +5875,7 @@ mid_x="$(awk -v left="$X" -v inset="$window_inset" -v canvas_x="$canvas_x" -v ce
 end_x="$(awk -v left="$X" -v inset="$window_inset" -v canvas_x="$canvas_x" -v cell="$cell_width" 'BEGIN { printf "%d", left + inset + canvas_x + (21.1 * cell) }')"
 target_y="$(awk -v top="$Y" -v inset="$window_inset" -v canvas_y="$canvas_y" -v row="$marker_row" -v line="$line_height" 'BEGIN { printf "%d", top + inset + canvas_y + ((row + 0.5) * line) }')"
 echo "idle drag window=$window_id row=$marker_row start=$start_x,$target_y mid=$mid_x,$target_y end=$end_x,$target_y" >&2
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 xdotool mousemove "$start_x" "$target_y"
 xdotool mousedown 1
 sleep 0.2
@@ -5984,7 +5987,7 @@ cleanup() {
 }
 trap cleanup EXIT
 for _ in {1..3}; do
-    xdotool windowfocus "$window_id" || true
+    for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
     sleep 0.5
     xdotool key --window "$window_id" ctrl+a
     xdotool type --window "$window_id" --delay 2 "printf 'WAYLAND alpha beta\n'"
@@ -6197,7 +6200,7 @@ wait_primary() {
     cat "$clipboard_trace" >&2 || true
     return 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.25
 xdotool type --window "$window_id" --delay 2 "printf 'MANUAL_MOUSE_OUTPUT\n'"
 xdotool key --window "$window_id" Return
@@ -6320,7 +6323,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'DRAG_RELEASE_STABLE\n'"
 xdotool key --window "$window_id" Return
@@ -6458,7 +6461,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 1 "python3 -c \"for i in range(1, 41): print(f'VISUAL_FILL_{i:02d}'); print('VISUAL_SCROLL_TARGET')\""
 xdotool key --window "$window_id" Return
@@ -6605,7 +6608,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 snapshot_count() {
     find "$snapshot_dir" -maxdepth 1 -name '*.json' 2>/dev/null | wc -l
@@ -6808,7 +6811,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf '$marker\n'"
 xdotool key --window "$window_id" Return
@@ -6950,7 +6953,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 5 "sh -c 'echo INTERRUPT_READY; sleep 30'"
 xdotool key --window "$window_id" Return
@@ -7057,7 +7060,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 snapshot_count() {
     find "$snapshot_dir" -maxdepth 1 -name '*.txt' 2>/dev/null | wc -l
@@ -7255,7 +7258,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "abcdef"
 for _ in {1..100}; do
@@ -7411,7 +7414,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'CONTEXT_COPY_OK\n'"
 xdotool key --window "$window_id" Return
@@ -7566,7 +7569,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "abcdef"
 for _ in {1..100}; do
@@ -7729,7 +7732,7 @@ if [ -z "$window_id" ] || [ ! -f "$geometry_trace" ]; then
     echo "chelotype window or geometry did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 initial="$(sed -n 's/^cell_width=\([0-9.][0-9.]*\)$/\1/p' "$geometry_trace")"
 xdotool key --window "$window_id" ctrl+plus
@@ -7846,7 +7849,7 @@ read_cell_width() {
 app_pid=""
 trap 'if [ -n "${app_pid:-}" ]; then kill "$app_pid" 2>/dev/null || true; fi' EXIT
 launch_app "$first_geometry_trace"
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 initial="$(read_cell_width "$first_geometry_trace")"
 xdotool key --window "$window_id" ctrl+plus
@@ -8055,7 +8058,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool key --window "$window_id" ctrl+comma
 settings_id=""
@@ -8218,7 +8221,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 
 wait_text() {
@@ -8513,7 +8516,7 @@ click_input_col() {
     xdotool mousemove "$target_x" "$target_y"
     xdotool click 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.25
 
 xdotool type --window "$window_id" --delay 2 "one two three"
@@ -8678,7 +8681,7 @@ drag_input_cols() {
     sleep 0.12
     xdotool mouseup 1
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.25
 xdotool type --window "$window_id" --delay 2 "resizeinput"
 wait_latest_text '❯ resizeinput'
@@ -8792,7 +8795,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 latest_txt() {
     ls -t "$snapshot_dir"/*.txt 2>/dev/null | head -n 1
@@ -8999,7 +9002,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 latest_txt() {
     ls -t "$snapshot_dir"/*.txt 2>/dev/null | head -n 1
@@ -9239,7 +9242,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "printf 'alpha beta gamma\n'"
 xdotool key --window "$window_id" Return
@@ -9419,7 +9422,7 @@ clear_input() {
     xdotool key --window "$window_id" BackSpace
     sleep 0.2
 }
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "alpha beta gamma"
 wait_latest_text '❯ alpha beta gamma'
@@ -9519,7 +9522,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "python3 -u -c \"import time; print('SCROLL_STABLE_TARGET', flush=True); time.sleep(5.0); [print(f'filler_{i}', flush=True) for i in range(1, 81)]\""
 xdotool key --window "$window_id" Return
@@ -9547,7 +9550,7 @@ start_x="$(awk -v left="$X" -v canvas_x="$canvas_x" -v cell="$cell_width" 'BEGIN
 end_x="$(awk -v left="$X" -v canvas_x="$canvas_x" -v cell="$cell_width" 'BEGIN { printf "%d", left + canvas_x + (20.8 * cell) }')"
 target_y="$(awk -v top="$Y" -v canvas_y="$canvas_y" -v row="$marker_row" -v line="$line_height" 'BEGIN { printf "%d", top + canvas_y + ((row + 0.5) * line) }')"
 xdotool mouseup 1 || true
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 xdotool mousemove "$start_x" "$target_y"
 xdotool mousedown 1
 sleep 0.05
@@ -9668,7 +9671,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 xdotool type --window "$window_id" --delay 2 "abcdef"
 for _ in {1..100}; do
@@ -9836,7 +9839,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.35
 xdotool type --window "$window_id" --delay 10 "git"
 for _ in {1..120}; do
@@ -9983,7 +9986,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 sleep 0.2
 cmd="stty raw -echo; printf '\033[?1000h\033[?1006h'; dd bs=1 count=9 2>/dev/null | od -An -tx1; printf '\033[?1006l\033[?1000l'; stty sane; printf '\nMOUSE_REPORT_DONE\n'"
 xdotool type --window "$window_id" --delay 1 "$cmd"
@@ -10216,7 +10219,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 xdotool windowsize "$window_id" 420 360
 for _ in {1..100}; do
     latest_json="$(ls -t "$snapshot_dir"/*.json 2>/dev/null | head -n 1 || true)"
@@ -10365,7 +10368,7 @@ if [ -z "$window_id" ]; then
     echo "chelotype window did not appear" >&2
     exit 1
 fi
-xdotool windowfocus "$window_id" || true
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
 xdotool windowsize "$window_id" 420 360
 for _ in {1..100}; do
     latest_json="$(ls -t "$snapshot_dir"/*.json 2>/dev/null | head -n 1 || true)"
