@@ -5629,8 +5629,7 @@ fn write_key_with_selection(
     }
     let Some(selection_range) = selection.get() else {
         keyboard_selection.set(None);
-        let content = content.borrow();
-        let _ = write_active_input_edit(workspace, content.as_ref(), &data);
+        let _ = workspace.borrow_mut().write_active(&data);
         return;
     };
     let borrowed_content = content.borrow();
@@ -5641,7 +5640,7 @@ fn write_key_with_selection(
             selection_dirty,
             keyboard_selection,
         );
-        let _ = write_active_input_edit(workspace, None, &data);
+        let _ = workspace.borrow_mut().write_active(&data);
         return;
     };
     selection.set(Some(selection_range));
@@ -5655,7 +5654,7 @@ fn write_key_with_selection(
             selection_dirty,
             keyboard_selection,
         );
-        let _ = write_active_input_edit(workspace, Some(content), &data);
+        let _ = workspace.borrow_mut().write_active(&data);
         return;
     };
     let selection_inside_active_input = selection_within_active_input(content, viewport_selection);
@@ -5679,7 +5678,7 @@ fn write_key_with_selection(
             selection_dirty,
             keyboard_selection,
         );
-        let _ = write_active_input_edit(workspace, Some(content), &data);
+        let _ = workspace.borrow_mut().write_active(&data);
         return;
     };
     if !selection_inside_active_input {
@@ -5690,7 +5689,7 @@ fn write_key_with_selection(
             keyboard_selection,
         );
         if data.as_slice() != [0x7f] && data.as_slice() != b"\x1b[3~" {
-            let _ = write_active_input_edit(workspace, Some(content), &data);
+            let _ = workspace.borrow_mut().write_active(&data);
         }
         return;
     }
@@ -5722,7 +5721,7 @@ fn write_key_with_selection(
             selection_dirty,
             keyboard_selection,
         );
-        let _ = write_active_input_edit(workspace, Some(content), &data);
+        let _ = workspace.borrow_mut().write_active(&data);
         return;
     };
 
@@ -5739,7 +5738,7 @@ fn write_key_with_selection(
         selection_dirty,
         keyboard_selection,
     );
-    let _ = write_active_input_edit(workspace, Some(content), &replacement);
+    let _ = workspace.borrow_mut().write_active(&replacement);
 }
 
 fn input_selection_replacement_text(data: &[u8]) -> Option<&str> {
@@ -5783,23 +5782,6 @@ fn write_active_input_replace_range(
         .write_active_input_replace_range(range, replacement)
 }
 
-fn write_active_input_edit(
-    workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
-    content: Option<&RenderableContentOwned>,
-    data: &[u8],
-) -> std::io::Result<()> {
-    if crate::shell::default_shell_has_input_edit_bridge()
-        && content.is_some_and(shell_input_bridge_active)
-        && terminal_bytes_edit_input(data)
-    {
-        let mut combined = crate::shell::INPUT_UNDO_CAPTURE_SEQUENCE.to_vec();
-        combined.extend_from_slice(data);
-        workspace.borrow_mut().write_active(&combined)
-    } else {
-        workspace.borrow_mut().write_active(data)
-    }
-}
-
 fn write_active_input_cursor_target(
     workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
     content: &RenderableContentOwned,
@@ -5824,10 +5806,6 @@ fn write_active_input_cursor_target(
     workspace
         .borrow_mut()
         .write_active_input_cursor_target(offset)
-}
-
-fn terminal_bytes_edit_input(data: &[u8]) -> bool {
-    !(data.is_empty() || data == b"\n" || data == b"\r" || data == [0x03])
 }
 
 fn write_input_undo(

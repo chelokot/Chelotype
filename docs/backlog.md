@@ -9,7 +9,7 @@ Chelotype has an internal cursor-target bridge for moving the shell input cursor
 Current state:
 
 - Fish is supported through `commandline -C`.
-- Fish input edits are isolated per command: the bridge clears its undo and redo state at `fish_preexec`.
+- Undo and redo are Fish's own, so typing never runs bridge code.
 - Host, Distrobox, Toolbox, and Podman launch targets can carry the Fish bridge.
 - Unsupported shells fall back to regular terminal arrow sequences.
 
