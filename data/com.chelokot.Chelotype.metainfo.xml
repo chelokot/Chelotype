@@ -37,6 +37,20 @@
     <binary>chelotype</binary>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-22">
+      <description>
+        <p>A new rendering and output engine, with search, links and deep history on top.</p>
+        <ul>
+          <li>Typing and scrolling redraw only the lines that changed, and an idle terminal uses almost no CPU.</li>
+          <li>Pasting large text no longer freezes the window, and programs in background tabs keep running.</li>
+          <li>Tens of thousands of lines of history, searchable with Ctrl+Shift+F.</li>
+          <li>Ctrl+click opens links, including wrapped ones.</li>
+          <li>Splits and new tabs open in the current directory and stay in the current container.</li>
+          <li>Inverse and faint text, colored and styled underlines, overline and erased backgrounds are drawn.</li>
+          <li>Undo and redo use Fish's own history, and selections stay on their line while scrolling.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.15" date="2026-05-22">
       <description>
         <p>Adds Snappy cursor motion, improves multiline input editing, and expands Neovide cursor tuning.</p>
