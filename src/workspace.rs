@@ -489,6 +489,10 @@ impl TerminalWorkspace {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
+    pub fn active_hyperlink_at(&self, position: MouseGridPosition) -> Option<String> {
+        self.active_pane().hyperlink_at(position)
+    }
+
     pub fn write_active(&mut self, data: &[u8]) -> io::Result<()> {
         let pane = self.active_pane_mut();
         pane.scroll_to_bottom()?;

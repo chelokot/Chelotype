@@ -202,6 +202,10 @@ impl TerminalBackend {
         })
     }
 
+    pub fn hyperlink_at(&self, position: MouseGridPosition) -> Option<String> {
+        crate::ghostty_snapshot::hyperlink_at(&self.terminal, position)
+    }
+
     pub fn working_directory(&self) -> Option<String> {
         self.working_directory.borrow().path().map(str::to_owned)
     }

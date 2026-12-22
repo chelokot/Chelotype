@@ -21,6 +21,7 @@ use crate::interaction::{
     cursor_movement_bytes_for_content, cursor_movement_bytes_for_editable_input,
     input_position_in_editable_input,
 };
+use crate::links::Link;
 use crate::mouse::{MouseButton, MouseGridPosition};
 use crate::render::{RenderFrame, RenderPreedit, Renderer};
 use crate::selection::{
@@ -211,6 +212,12 @@ fn build_ui(app: &Application) {
     let keyboard_selection = std::rc::Rc::new(std::cell::Cell::new(None::<DirectedSelectionRange>));
     let preedit = std::rc::Rc::new(std::cell::RefCell::new(None::<PendingPreedit>));
     let last_content = std::rc::Rc::new(std::cell::RefCell::new(None::<RenderableContentOwned>));
+    let hovered_link = HoveredLink {
+        workspace: workspace_rc.clone(),
+        content: last_content.clone(),
+        position: std::rc::Rc::default(),
+        link: std::rc::Rc::default(),
+    };
     let pending_input_latency =
         std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<
             PendingInputSample,
@@ -630,6 +637,8 @@ fn build_ui(app: &Application) {
         let input_selection_drag = input_selection_drag.clone();
         let canvas = canvas.clone();
         let canvas_widget = canvas.widget().clone();
+        let window = window.clone();
+        let hovered_link = hovered_link.clone();
         let pending_input_latency = pending_input_latency.clone();
         let context_menu = CanvasContextMenuContext {
             workspace: workspace.clone(),
@@ -678,6 +687,16 @@ fn build_ui(app: &Application) {
                 let current_mode = current_mouse_mode(&content, mode.get());
                 crate::logging::debug_log(&format!("mouse press mode={current_mode:?}"));
                 let button = mouse_button_from_gesture(gesture).unwrap_or(MouseButton::Left);
+                if button == MouseButton::Left
+                    && gesture
+                        .current_event_state()
+                        .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+                    && let Some(link) = hovered_link.at(target.position)
+                {
+                    gesture.set_state(gtk::EventSequenceState::Denied);
+                    gtk::show_uri(Some(&window), &link.uri, gesture.current_event_time());
+                    return;
+                }
                 left_pointer_down.set(button == MouseButton::Left);
                 if button == MouseButton::Right && !current_mode.sends_press_release() {
                     left_pointer_down.set(false);
@@ -1243,6 +1262,7 @@ fn build_ui(app: &Application) {
         let input_selection_drag = input_selection_drag.clone();
         let canvas = canvas.clone();
         let canvas_widget = canvas.widget().clone();
+        let hovered_link = hovered_link.clone();
         motion_controller.connect_motion(move |controller, x, y| {
             crate::logging::debug_log(&format!("mouse motion x={x:.1} y={y:.1}"));
             if split_resize_drag.get().is_some()
@@ -1252,7 +1272,18 @@ fn build_ui(app: &Application) {
                     widget.set_cursor_from_name(Some("col-resize"));
                 }
             } else if let Some(widget) = controller.widget() {
-                widget.set_cursor_from_name(Some("text"));
+                let position =
+                    pointer_grid_position_for_panes(metrics.get(), &pane_hits.borrow(), x, y)
+                        .filter(|target| {
+                            let active = workspace.borrow().active_pane_id();
+                            !left_pointer_down.get()
+                                && target.pane.is_none_or(|pane| pane.id == active)
+                        })
+                        .map(|target| target.position);
+                if hovered_link.move_to(position) {
+                    force_snapshot.raise();
+                }
+                widget.set_cursor_from_name(Some(hovered_link.pointer_name()));
             }
             let current_mode = current_mouse_mode(&content, mode.get());
             let motion_button_mask = !suppress_motion_button_mask
@@ -1332,6 +1363,15 @@ fn build_ui(app: &Application) {
                     &keyboard_selection,
                     &content,
                 );
+            }
+        });
+    }
+    {
+        let hovered_link = hovered_link.clone();
+        let force_snapshot = force_snapshot.clone();
+        motion_controller.connect_leave(move |_| {
+            if hovered_link.move_to(None) {
+                force_snapshot.raise();
             }
         });
     }
@@ -1700,6 +1740,9 @@ fn build_ui(app: &Application) {
             };
             let mut rendered = rendered;
             apply_preedit_to_workspace_render(&mut rendered, preedit_state.as_ref());
+            if let Some(active) = rendered.panes.iter_mut().find(|pane| pane.active) {
+                active.frame.link = hovered_link.refresh();
+            }
             crate::perf_trace::record_duration("gtk_render", render_started.elapsed());
             active_pane_origin_col.set(
                 rendered
@@ -1840,6 +1883,7 @@ fn build_ui(app: &Application) {
             };
             let mut rendered = rendered;
             apply_preedit_to_render_frame(&mut rendered, preedit_state.as_ref());
+            rendered.link = hovered_link.refresh();
             crate::perf_trace::record_duration("gtk_render", render_started.elapsed());
             let allocations_after = crate::allocation_trace::snapshot();
             crate::perf_trace::record_counter(
@@ -1917,6 +1961,7 @@ fn build_ui(app: &Application) {
             let rendered = Renderer::render_frame_with_selection(content, visible_selection);
             let mut rendered = rendered;
             apply_preedit_to_render_frame(&mut rendered, preedit.borrow().as_ref());
+            rendered.link = hovered_link.refresh();
             if render_snapshot_enabled {
                 let _ = write_render_frame_snapshot(&rendered, "frame_render");
             }
@@ -6679,6 +6724,43 @@ fn cancel_click_gesture(
     left_pointer_down.set(false);
     pointer_pane_capture.set(None);
     pointer_interaction.borrow_mut().cancel()
+}
+
+#[derive(Clone)]
+struct HoveredLink {
+    workspace: std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
+    content: std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
+    position: std::rc::Rc<std::cell::Cell<Option<MouseGridPosition>>>,
+    link: std::rc::Rc<std::cell::RefCell<Option<Link>>>,
+}
+
+impl HoveredLink {
+    fn at(&self, position: MouseGridPosition) -> Option<Link> {
+        let workspace = self.workspace.borrow();
+        crate::links::link_at(self.content.borrow().as_ref()?, position, |position| {
+            workspace.active_hyperlink_at(position)
+        })
+    }
+
+    fn move_to(&self, position: Option<MouseGridPosition>) -> bool {
+        self.position.set(position);
+        let previous = self.link.borrow().clone();
+        self.refresh() != previous
+    }
+
+    fn refresh(&self) -> Option<Link> {
+        let link = self.position.get().and_then(|position| self.at(position));
+        self.link.borrow_mut().clone_from(&link);
+        link
+    }
+
+    fn pointer_name(&self) -> &'static str {
+        if self.link.borrow().is_some() {
+            "pointer"
+        } else {
+            "text"
+        }
+    }
 }
 
 fn apply_preedit_to_workspace_render(
