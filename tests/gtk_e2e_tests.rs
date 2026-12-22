@@ -65,6 +65,7 @@ fn isolated_gui_command(program: &str) -> Command {
     });
     let mut command = Command::new(program);
     command.env_remove("FLATPAK_ID");
+    command.env("GTK_A11Y", "none");
     command.env("CHELOTYPE_CONFIG_DIR", e2e_env_dir);
     command.env("XDG_CONFIG_HOME", e2e_env_dir);
     command.env("HOME", e2e_env_dir);
