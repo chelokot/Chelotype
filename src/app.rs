@@ -5792,10 +5792,7 @@ fn write_active_input_cursor_target(
 }
 
 fn terminal_bytes_edit_input(data: &[u8]) -> bool {
-    if data.is_empty() || data == b"\n" || data == b"\r" || data == [0x03] {
-        return false;
-    }
-    true
+    !(data.is_empty() || data == b"\n" || data == b"\r" || data == [0x03])
 }
 
 fn write_input_undo(
