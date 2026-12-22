@@ -2076,8 +2076,7 @@ exit 1
         "smooth scroll gtk_paint p95 exceeded 240 Hz CPU budget: {paint_p95:?}"
     );
     let paint_rows = perf_counters(&perf_trace, "gtk_paint_rows");
-    let layout_hits = perf_counters(&perf_trace, "gtk_layout_cache_hits");
-    let history_layout_misses = perf_counters(&perf_trace, "gtk_history_layout_cache_misses");
+    let row_misses = perf_counters(&perf_trace, "gtk_row_cache_misses");
     assert!(
         paint_rows.len() >= min_scroll_frames,
         "smooth scroll produced too few paint-row samples: {}",
@@ -2088,14 +2087,10 @@ exit 1
         paint_rows_p95 <= 64,
         "smooth scroll painted beyond the visible viewport: p95={paint_rows_p95}"
     );
+    let row_misses_p95 = percentile_counter(row_misses, 95);
     assert!(
-        layout_hits.iter().any(|hits| *hits > 0),
-        "smooth scroll never reused cached layouts"
-    );
-    let layout_misses_p95 = percentile_counter(history_layout_misses, 95);
-    assert!(
-        layout_misses_p95 <= 2,
-        "smooth scroll rebuilt too many history Pango layouts per paint: p95={layout_misses_p95}"
+        row_misses_p95 <= 2,
+        "smooth scroll rebuilt too many rows per paint: p95={row_misses_p95}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

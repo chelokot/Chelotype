@@ -147,14 +147,14 @@ pub fn write_snapshot_with_selection(
                     .iter()
                     .map(|cell| CellJson {
                         text: cell.text.to_string(),
-                        fg: cell
-                            .fg
-                            .clone()
-                            .unwrap_or_else(|| snapshot.colors.foreground.clone()),
-                        bg: cell
-                            .bg
-                            .clone()
-                            .unwrap_or_else(|| snapshot.colors.background.clone()),
+                        fg: cell.fg.map_or_else(
+                            || snapshot.colors.foreground.clone(),
+                            |color| color.to_string(),
+                        ),
+                        bg: cell.bg.map_or_else(
+                            || snapshot.colors.background.clone(),
+                            |color| color.to_string(),
+                        ),
                         bold: cell.bold,
                         underline: cell.underline,
                         italic: cell.italic,

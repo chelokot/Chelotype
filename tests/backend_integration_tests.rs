@@ -188,8 +188,7 @@ fn backend_preserves_ansi_foreground_colors_in_cells() {
             cell.text == "C"
                 && cell
                     .fg
-                    .as_deref()
-                    .is_some_and(|color| color != default_terminal_palette().foreground)
+                    .is_some_and(|color| color != default_terminal_palette().foreground_rgb())
         });
     assert!(red_cell.is_some(), "red output cell was not colorized");
 }

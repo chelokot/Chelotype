@@ -4584,7 +4584,7 @@ fn preview_cells(line: &str) -> Vec<crate::terminal_grid::TerminalCell> {
                 .chars()
                 .map(|ch| crate::terminal_grid::TerminalCell {
                     text: ch.to_string().into(),
-                    fg: Some(color.to_string()),
+                    fg: Some(crate::terminal_palette::TerminalRgb::from_hex(color)),
                     bold,
                     ..crate::terminal_grid::TerminalCell::blank()
                 }),

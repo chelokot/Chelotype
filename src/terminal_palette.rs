@@ -1,4 +1,7 @@
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+use serde::{Serialize, Serializer};
+use std::fmt::{Display, Formatter};
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TerminalRgb {
     pub red: u8,
     pub green: u8,
@@ -13,6 +16,10 @@ impl TerminalRgb {
         Self { red, green, blue }
     }
 
+    pub const fn new(red: u8, green: u8, blue: u8) -> Self {
+        Self { red, green, blue }
+    }
+
     pub fn red_unit(self) -> f64 {
         f64::from(self.red) / 255.0
     }
@@ -23,6 +30,22 @@ impl TerminalRgb {
 
     pub fn blue_unit(self) -> f64 {
         f64::from(self.blue) / 255.0
+    }
+}
+
+impl Display for TerminalRgb {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "#{:02x}{:02x}{:02x}",
+            self.red, self.green, self.blue
+        )
+    }
+}
+
+impl Serialize for TerminalRgb {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
