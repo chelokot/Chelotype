@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 static INPUT_CURSOR_TARGET_COUNTER: AtomicU64 = AtomicU64::new(1);
 const VT_CHUNK_BYTES: usize = 32 * 1024;
 const OUTPUT_SLICE: Duration = Duration::from_millis(2);
+const SYNCHRONIZED_OUTPUT_END: &[u8] = b"\x1b[?2026l";
 const SYNCHRONIZED_OUTPUT_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -459,11 +460,11 @@ impl TerminalBackend {
     pub fn snapshot_renderable(&mut self) -> Option<RenderableContentOwned> {
         self.sync_terminal_palette().ok()?;
         self.process_output(OUTPUT_SLICE).ok()?;
-        let snapshot = self.snapshotter.snapshot(&self.terminal).ok()?;
-        crate::perf_trace::record_counter(
-            "ghostty_snapshot_converted_rows",
-            self.snapshotter.last_converted_rows() as u64,
-        );
+        self.snapshot_terminal()
+    }
+
+    pub fn snapshot_frame(&mut self) -> Option<RenderableContentOwned> {
+        let snapshot = self.snapshot_renderable()?;
         self.dirty = false;
         Some(snapshot)
     }
@@ -476,13 +477,17 @@ impl TerminalBackend {
         self.dirty && self.synchronized_output_hold().is_none()
     }
 
-    pub fn snapshot_renderable_if_dirty(&mut self) -> Option<RenderableContentOwned> {
+    pub fn snapshot_frame_if_dirty(&mut self) -> Option<RenderableContentOwned> {
         self.sync_terminal_palette().ok()?;
         self.process_output(OUTPUT_SLICE).ok()?;
         if !self.dirty || self.synchronized_output_hold().is_some() {
             return None;
         }
         self.dirty = false;
+        self.snapshot_terminal()
+    }
+
+    fn snapshot_terminal(&mut self) -> Option<RenderableContentOwned> {
         let snapshot = self.snapshotter.snapshot(&self.terminal).ok()?;
         crate::perf_trace::record_counter(
             "ghostty_snapshot_converted_rows",
@@ -515,14 +520,21 @@ impl TerminalBackend {
                 }
             }
             let end = self.output.len().min(self.output_consumed + VT_CHUNK_BYTES);
-            self.terminal
-                .vt_write(&self.output[self.output_consumed..end]);
+            let chunk = &self.output[self.output_consumed..end];
+            self.terminal.vt_write(chunk);
+            if self.synchronized_since.is_some()
+                && chunk
+                    .windows(SYNCHRONIZED_OUTPUT_END.len())
+                    .any(|bytes| bytes == SYNCHRONIZED_OUTPUT_END)
+            {
+                self.synchronized_since = None;
+            }
             processed_bytes += end - self.output_consumed;
             self.output_consumed = end;
             self.dirty = true;
             let responses = std::mem::take(&mut *self.pty_responses.borrow_mut());
             for response in responses {
-                self.write(&response)?;
+                let _ = self.write(&response);
             }
             if started.elapsed() >= slice {
                 break;

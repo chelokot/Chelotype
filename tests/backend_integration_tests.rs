@@ -458,7 +458,11 @@ fn backend_dirty_snapshot_only_emits_after_state_changes() {
         snapshot_text(snapshot).contains("dirty-ready")
     });
     assert!(
-        backend.snapshot_renderable_if_dirty().is_none(),
+        backend.snapshot_frame_if_dirty().is_some(),
+        "looking at the content should not swallow the frame that shows it"
+    );
+    assert!(
+        backend.snapshot_frame_if_dirty().is_none(),
         "unchanged terminal should not emit a dirty snapshot"
     );
     assert!(
@@ -474,11 +478,11 @@ fn backend_dirty_snapshot_only_emits_after_state_changes() {
         "resize should be observable before taking a new snapshot"
     );
     assert!(
-        backend.snapshot_renderable_if_dirty().is_some(),
+        backend.snapshot_frame_if_dirty().is_some(),
         "resize should mark the render state dirty"
     );
     assert!(
-        backend.snapshot_renderable_if_dirty().is_none(),
+        backend.snapshot_frame_if_dirty().is_none(),
         "dirty snapshot should be consumed after emission"
     );
     assert!(
@@ -742,7 +746,7 @@ fn backend_hides_a_frame_until_the_program_finishes_drawing_it() {
     .expect("spawn synchronized program");
     let drawn = |backend: &mut TerminalBackend| {
         backend
-            .snapshot_renderable_if_dirty()
+            .snapshot_frame_if_dirty()
             .is_some_and(|snapshot| snapshot_contains(&snapshot, "HALF_DRAWN"))
     };
     backend.write(b"\n").expect("start frame");
@@ -754,6 +758,21 @@ fn backend_hides_a_frame_until_the_program_finishes_drawing_it() {
     }
     backend.write(b"\n").expect("finish frame");
     assert!(wait_for_text(&mut backend, "HALF_DRAWN FULLY_DRAWN"));
+}
+
+#[test]
+#[serial]
+fn backend_shows_the_last_output_of_a_program_that_exits_after_a_query() {
+    let mut backend =
+        TerminalBackend::spawn(shell_script("exec printf 'LAST_WORDS\\033[c'")).expect("spawn");
+    sleep(Duration::from_millis(300));
+    assert!(
+        backend
+            .process_output(Duration::from_secs(1))
+            .expect("output of the exited program")
+    );
+    let snapshot = backend.snapshot_renderable().expect("snapshot");
+    assert!(snapshot_contains(&snapshot, "LAST_WORDS"));
 }
 
 fn wait_for_text(backend: &mut TerminalBackend, needle: &str) -> bool {

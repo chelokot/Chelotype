@@ -1506,7 +1506,7 @@ fn build_ui(app: &Application) {
         let smooth_scroll = smooth_scroll.clone();
         let last_snapshot = last_snapshot.clone();
         move || {
-            if workspace.borrow().output_pending() {
+            if workspace.borrow().active_output_pending() {
                 return FrameDemand::Idle;
             }
             if smooth_scroll.borrow().is_active() {
@@ -1800,14 +1800,12 @@ fn build_ui(app: &Application) {
         pane_hits.borrow_mut().clear();
         let terminal_content = if force {
             let snapshot_started = std::time::Instant::now();
-            let content = workspace_rc.borrow_mut().snapshot_active_renderable();
+            let content = workspace_rc.borrow_mut().snapshot_active_frame();
             crate::perf_trace::record_duration("gtk_snapshot_forced", snapshot_started.elapsed());
             content
         } else {
             let snapshot_started = std::time::Instant::now();
-            let content = workspace_rc
-                .borrow_mut()
-                .snapshot_active_renderable_if_dirty();
+            let content = workspace_rc.borrow_mut().snapshot_active_frame_if_dirty();
             crate::perf_trace::record_duration("gtk_snapshot_dirty", snapshot_started.elapsed());
             content
         };

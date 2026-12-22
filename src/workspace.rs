@@ -56,7 +56,6 @@ pub struct TerminalWorkspace {
     next_tab_id: u64,
     next_pane_id: u64,
     output_ready: EventSignal,
-    output_pending: bool,
 }
 
 struct TerminalTab {
@@ -133,7 +132,6 @@ impl TerminalWorkspace {
             next_tab_id: 2,
             next_pane_id: 2,
             output_ready,
-            output_pending: false,
         })
     }
 
@@ -153,6 +151,7 @@ impl TerminalWorkspace {
         self.output_ready.clear();
         let active_tab = self.active_tab;
         let mut activity = OutputActivity::default();
+        let mut unprocessed = false;
         for tab in &mut self.tabs {
             let visible = tab.id == active_tab;
             let slice = if visible {
@@ -163,18 +162,21 @@ impl TerminalWorkspace {
             for pane in &mut tab.panes {
                 let processed = pane.backend.process_output(slice).unwrap_or(false);
                 activity.visible |= visible && processed;
-                activity.pending |= pane.backend.has_pending_output();
+                unprocessed |= pane.backend.has_pending_output();
             }
         }
-        self.output_pending = activity.pending;
-        if activity.pending {
+        if unprocessed {
             self.output_ready.raise();
         }
+        activity.pending = self.active_output_pending();
         activity
     }
 
-    pub fn output_pending(&self) -> bool {
-        self.output_pending
+    pub fn active_output_pending(&self) -> bool {
+        self.active_tab()
+            .panes
+            .iter()
+            .any(|pane| pane.backend.has_pending_output())
     }
 
     pub fn synchronized_output_hold(&self) -> Option<Duration> {
@@ -575,8 +577,12 @@ impl TerminalWorkspace {
         self.active_pane_mut().snapshot_renderable()
     }
 
-    pub fn snapshot_active_renderable_if_dirty(&mut self) -> Option<RenderableContentOwned> {
-        self.active_pane_mut().snapshot_renderable_if_dirty()
+    pub fn snapshot_active_frame(&mut self) -> Option<RenderableContentOwned> {
+        self.active_pane_mut().snapshot_frame()
+    }
+
+    pub fn snapshot_active_frame_if_dirty(&mut self) -> Option<RenderableContentOwned> {
+        self.active_pane_mut().snapshot_frame_if_dirty()
     }
 
     pub fn active_tab_has_dirty_renderable(&mut self) -> bool {
@@ -598,7 +604,7 @@ impl TerminalWorkspace {
                     id: pane.id,
                     active: pane.id == active_pane,
                     index,
-                    content: pane.backend.snapshot_renderable()?,
+                    content: pane.backend.snapshot_frame()?,
                 })
             })
             .collect()
@@ -1138,7 +1144,10 @@ mod tests {
         workspace.activate(visible);
         let deadline = Instant::now() + Duration::from_secs(30);
         while !marker.exists() && Instant::now() < deadline {
-            workspace.process_output();
+            assert!(
+                !workspace.process_output().pending,
+                "a hidden tab must not hold back frames of the visible one"
+            );
             sleep(Duration::from_millis(1));
         }
         let finished = marker.exists();
