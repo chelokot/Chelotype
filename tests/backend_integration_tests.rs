@@ -42,7 +42,8 @@ fn chelotype_fish_command() -> Option<CommandBuilder> {
             unsafe {
                 std::env::set_var("CHELOTYPE_SHELL", path);
             }
-            let command = chelotype::shell::default_shell_command();
+            let mut command = chelotype::shell::default_shell_command();
+            command.env("fish_autosuggestion_enabled", "0");
             if let Some(previous_shell) = previous_shell {
                 unsafe {
                     std::env::set_var("CHELOTYPE_SHELL", previous_shell);
