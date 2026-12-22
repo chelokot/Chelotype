@@ -33,6 +33,8 @@ The header changes color when the active pane's foreground PTY process or same-s
 
 - Launch tabs directly into the host, Toolbox, Distrobox, or Podman containers.
 - Keep Flatpak installs useful with host/container commands launched through `flatpak-spawn --host`.
+- Keep tens of thousands of lines of history, compressed while idle, and search them as you type.
+- Redraw only the lines that change and stay idle when nothing does.
 - Move around terminal input with the mouse, drag selections, copy primary/clipboard text, and resize split panes.
 - Tune cursor shape, cursor animation, animation speed, font, palette, and smooth scrolling from the GTK preferences UI.
 - Render terminal state from Ghostty grid snapshots with Chelotype's own GTK4/libadwaita renderer.

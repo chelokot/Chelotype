@@ -3185,9 +3185,19 @@ fn issue_url(debug_info: &str) -> String {
 }
 
 fn release_notes() -> &'static str {
-    "<p>Adds Snappy cursor motion, improves multiline input editing, and expands Neovide cursor tuning.</p>
+    "<p>A new rendering and output engine, with search, links and deep history on top.</p>
+    <ul>
+      <li>Typing and scrolling redraw only the lines that changed, and an idle terminal uses almost no CPU.</li>
+      <li>Pasting large text no longer freezes the window, and programs in background tabs keep running.</li>
+      <li>Tens of thousands of lines of history, searchable with Ctrl+Shift+F.</li>
+      <li>Ctrl+click opens links, including wrapped ones.</li>
+      <li>Splits and new tabs open in the current directory and stay in the current container.</li>
+      <li>Inverse and faint text, colored and styled underlines, overline and erased backgrounds are drawn.</li>
+      <li>Undo and redo use Fish's own history, and selections stay on their line while scrolling.</li>
+    </ul>
     <p>Earlier releases:</p>
     <ul>
+      <li>0.1.15: Snappy cursor motion, multiline input editing, and Neovide cursor tuning.</li>
       <li>0.1.14: Cursor preference spacing and preview-card layout geometry tests.</li>
       <li>0.1.13: Wrapped input selection, mouse drag cursor following, and shell autosuggestion cursor handoff.</li>
       <li>0.1.12: Polished preference preview cards, scrolling previews, and palette layout.</li>
