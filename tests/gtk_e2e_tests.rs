@@ -7509,6 +7509,96 @@ exit 1
 
 #[test]
 #[serial]
+fn gtk_e2e_finds_text_in_history_from_the_keyboard_under_xvfb() {
+    if !has_command("xvfb-run") || !has_command("xdotool") {
+        eprintln!("skipping gtk find e2e because xvfb-run or xdotool is not installed");
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "chelotype-gtk-find-e2e-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("e2e dir");
+
+    let script = r#"
+set -euo pipefail
+bin="$1"
+dir="$2"
+printf '#!/bin/sh\nseq -f "Needle %%g" 1 2\nseq 1 300\nexec cat\n' > "$dir/shell"
+chmod +x "$dir/shell"
+GDK_BACKEND=x11 GSETTINGS_BACKEND=memory NO_AT_BRIDGE=1 CHELOTYPE_SHELL="$dir/shell" CHELOTYPE_SNAPSHOT=1 CHELOTYPE_SNAPSHOT_DIR="$dir/snapshots" CHELOTYPE_CLIPBOARD_TRACE="$dir/clipboard" "$bin" &
+pid="$!"
+trap 'kill "$pid" 2>/dev/null || true; for _ in {1..40}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done; kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+latest_text() {
+    cat "$(ls -t "$dir"/snapshots/*.txt 2>/dev/null | head -n 1)"
+}
+wait_for_line() {
+    for _ in {1..100}; do
+        if latest_text 2>/dev/null | grep -q "^$1 *$"; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "line did not appear: $1" >&2
+    latest_text >&2
+    exit 1
+}
+wait_for_line 300
+window_id="$(xdotool search --name 'Chelotype Terminal' | head -n 1)"
+for _ in {1..100}; do xdotool windowfocus "$window_id" 2>/dev/null && break; sleep 0.05; done
+sleep 0.2
+xdotool key --window "$window_id" ctrl+shift+f
+xdotool type --window "$window_id" --delay 20 "needle"
+wait_for_line "Needle 2"
+xdotool key --window "$window_id" Return
+sleep 0.3
+xdotool key --window "$window_id" Escape
+sleep 0.3
+xdotool key --window "$window_id" ctrl+shift+c
+for _ in {1..60}; do
+    grep -q '^clipboard' "$dir/clipboard" 2>/dev/null && break
+    sleep 0.05
+done
+xdotool type --window "$window_id" --delay 20 "typed after closing"
+wait_for_line "typed after closing"
+"#;
+
+    let output = xvfb_command()
+        .args([
+            "-a",
+            "bash",
+            "--noprofile",
+            "--norc",
+            "-lc",
+            script,
+            "chelotype-gtk-find-e2e",
+            env!("CARGO_BIN_EXE_chelotype"),
+            dir.to_str().expect("e2e dir utf8"),
+        ])
+        .output()
+        .expect("run gtk find e2e under xvfb");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "gtk find e2e failed\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_clean_gtk_stderr(&stderr);
+    let clipboard = read_to_string(dir.join("clipboard")).expect("clipboard trace");
+    assert!(
+        clipboard.lines().any(|line| line == "clipboard\tNeedle"),
+        "{clipboard}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[serial]
 fn gtk_e2e_opens_the_hovered_link_with_ctrl_click_under_xvfb() {
     if !has_command("xvfb-run") || !has_command("xdotool") {
         eprintln!("skipping gtk link e2e because xvfb-run or xdotool is not installed");

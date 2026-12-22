@@ -237,6 +237,7 @@ impl WorkspaceHeadlessRuntime {
                         | KeyAction::ZoomReset
                         | KeyAction::OpenSettings
                         | KeyAction::NewWindow
+                        | KeyAction::FindInHistory
                         | KeyAction::OpenAbout => Ok(()),
                     }
                 } else {
@@ -371,6 +372,7 @@ impl HeadlessRuntime {
                         | KeyAction::NextTab
                         | KeyAction::PreviousTab
                         | KeyAction::SplitPane
+                        | KeyAction::FindInHistory
                         | KeyAction::ZoomIn
                         | KeyAction::ZoomOut
                         | KeyAction::ZoomReset

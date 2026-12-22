@@ -42,16 +42,19 @@ impl TerminalCanvasPadding {
     }
 }
 
-pub fn canvas_surface_origin(widget: &gtk::DrawingArea) -> (f64, f64) {
+pub fn canvas_window_origin(widget: &gtk::DrawingArea) -> (f64, f64) {
     widget
         .native()
-        .and_then(|native| {
-            let (surface_x, surface_y) = native.surface_transform();
-            widget
-                .translate_coordinates(&native, 0.0, 0.0)
-                .map(|(x, y)| (x + surface_x, y + surface_y))
-        })
+        .and_then(|native| widget.translate_coordinates(&native, 0.0, 0.0))
         .unwrap_or((0.0, 0.0))
+}
+
+pub fn canvas_surface_origin(widget: &gtk::DrawingArea) -> (f64, f64) {
+    let (x, y) = canvas_window_origin(widget);
+    let (surface_x, surface_y) = widget
+        .native()
+        .map_or((0.0, 0.0), |native| native.surface_transform());
+    (x + surface_x, y + surface_y)
 }
 
 pub fn terminal_canvas_padding(widget: &gtk::DrawingArea) -> TerminalCanvasPadding {
