@@ -2,10 +2,13 @@ use crate::terminal_grid::{
     MouseMode, TerminalCell, TerminalColors, TerminalContent, TerminalLine, TerminalLineMetadata,
     TerminalSemanticContent, TerminalSemanticPrompt,
 };
-use crate::terminal_palette::{TerminalPalette, default_terminal_palette};
+use crate::terminal_palette::{TerminalPalette, TerminalRgb, default_terminal_palette};
+use libghostty_vt::render::{CellIteration, Colors};
 use libghostty_vt::render::{CellIterator, Dirty, RowIterator};
-use libghostty_vt::screen::{CellSemanticContent, CellWide, RowSemanticPrompt};
-use libghostty_vt::style::{RgbColor, Underline};
+use libghostty_vt::screen::{
+    Cell, CellContentTag, CellSemanticContent, CellWide, RowSemanticPrompt,
+};
+use libghostty_vt::style::{Id as StyleId, RgbColor, StyleColor, Underline};
 use libghostty_vt::terminal::Mode;
 use libghostty_vt::{RenderState, Terminal};
 use std::borrow::Cow;
@@ -73,10 +76,11 @@ impl GhosttySnapshotter {
                     let mut line = Vec::with_capacity(cols);
                     let mut semantic_contents = Vec::with_capacity(cols);
                     let mut cell_iter = self.cell_iter.update(row)?;
+                    let mut style = None;
                     while let Some(cell) = cell_iter.next() {
-                        let (terminal_cell, semantic) = terminal_cell_from_ghostty(cell, &colors)?;
-                        line.push(terminal_cell);
-                        semantic_contents.push(semantic);
+                        let raw = cell.raw_cell()?;
+                        line.push(terminal_cell_from_ghostty(cell, raw, &colors, &mut style)?);
+                        semantic_contents.push(semantic_content(raw)?);
                     }
                     let line = TerminalLine::from_cells_with_semantics(line, semantic_contents);
                     if rebuild_all {
@@ -149,66 +153,104 @@ fn line_metadata_from_ghostty(
     })
 }
 
-fn terminal_cell_from_ghostty(
-    cell: &libghostty_vt::render::CellIteration<'_, '_>,
-    colors: &libghostty_vt::render::Colors,
-) -> libghostty_vt::error::Result<(TerminalCell, TerminalSemanticContent)> {
-    let raw = cell.raw_cell()?;
-    let wide = raw.wide()?;
-    let semantic = match raw.semantic_content()? {
+fn semantic_content(cell: Cell) -> libghostty_vt::error::Result<TerminalSemanticContent> {
+    Ok(match cell.semantic_content()? {
         CellSemanticContent::Output => TerminalSemanticContent::Output,
         CellSemanticContent::Input => TerminalSemanticContent::Input,
         CellSemanticContent::Prompt => TerminalSemanticContent::Prompt,
-    };
-    if !raw.has_text()? && !raw.has_styling()? {
-        let mut cell = TerminalCell::blank();
-        cell.wide_spacer = matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead);
-        return Ok((cell, semantic));
-    }
-    let text = match cell.graphemes()?.into_iter().collect::<String>() {
-        text if text.is_empty() => Cow::Borrowed(" "),
-        text => Cow::Owned(text),
-    };
-    let style = cell.style()?;
-    Ok((
-        TerminalCell {
-            text,
-            fg: cell
-                .fg_color()?
-                .map(rgb_to_hex)
-                .or_else(|| style_color_to_hex(style.fg_color, colors)),
-            bg: cell
-                .bg_color()?
-                .map(rgb_to_hex)
-                .or_else(|| style_color_to_hex(style.bg_color, colors)),
-            bold: style.bold,
-            italic: style.italic,
-            underline: style.underline != Underline::None,
-            inverse: style.inverse,
-            strikeout: style.strikethrough,
-            wide: wide == CellWide::Wide,
-            wide_spacer: matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead),
-        },
-        semantic,
-    ))
+    })
 }
 
-fn style_color_to_hex(
-    color: libghostty_vt::style::StyleColor,
-    colors: &libghostty_vt::render::Colors,
-) -> Option<String> {
-    match color {
-        libghostty_vt::style::StyleColor::None => None,
-        libghostty_vt::style::StyleColor::Palette(index) => {
-            let index = usize::from(index.0);
-            colors.palette.get(index).copied().map(rgb_to_hex)
+fn terminal_cell_from_ghostty(
+    cell: &CellIteration<'_, '_>,
+    raw: Cell,
+    colors: &Colors,
+    previous_style: &mut Option<(StyleId, TerminalCell)>,
+) -> libghostty_vt::error::Result<TerminalCell> {
+    let wide = raw.wide()?;
+    let styled = if raw.has_styling()? {
+        let id = raw.style_id()?;
+        match previous_style {
+            Some((previous_id, styled)) if *previous_id == id => styled.clone(),
+            _ => {
+                let styled = styled_blank(cell, colors)?;
+                *previous_style = Some((id, styled.clone()));
+                styled
+            }
         }
-        libghostty_vt::style::StyleColor::Rgb(rgb) => Some(rgb_to_hex(rgb)),
+    } else {
+        TerminalCell::blank()
+    };
+    Ok(TerminalCell {
+        text: cell_text(cell, raw)?,
+        wide: wide == CellWide::Wide,
+        wide_spacer: matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead),
+        ..styled
+    })
+}
+
+fn cell_text(
+    cell: &CellIteration<'_, '_>,
+    raw: Cell,
+) -> libghostty_vt::error::Result<Cow<'static, str>> {
+    if !raw.has_text()? {
+        return Ok(Cow::Borrowed(" "));
     }
+    if raw.content_tag()? == CellContentTag::Codepoint {
+        let character = char::from_u32(raw.codepoint()?).unwrap_or(char::REPLACEMENT_CHARACTER);
+        return Ok(match u8::try_from(character) {
+            Ok(byte) if byte.is_ascii() => Cow::Borrowed(ascii_text(byte)),
+            _ => Cow::Owned(character.to_string()),
+        });
+    }
+    Ok(Cow::Owned(cell.graphemes()?.into_iter().collect()))
+}
+
+fn ascii_text(byte: u8) -> &'static str {
+    static ASCII: [u8; 128] = {
+        let mut table = [0; 128];
+        let mut index = 0;
+        while index < table.len() {
+            table[index] = index as u8;
+            index += 1;
+        }
+        table
+    };
+    let index = usize::from(byte);
+    std::str::from_utf8(&ASCII[index..=index]).expect("ASCII byte")
+}
+
+fn styled_blank(
+    cell: &CellIteration<'_, '_>,
+    colors: &Colors,
+) -> libghostty_vt::error::Result<TerminalCell> {
+    let style = cell.style()?;
+    Ok(TerminalCell {
+        fg: style_color(style.fg_color, colors),
+        bg: style_color(style.bg_color, colors),
+        bold: style.bold,
+        italic: style.italic,
+        underline: style.underline != Underline::None,
+        inverse: style.inverse,
+        strikeout: style.strikethrough,
+        ..TerminalCell::blank()
+    })
+}
+
+fn style_color(color: StyleColor, colors: &Colors) -> Option<TerminalRgb> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(index) => Some(terminal_color(colors.palette[usize::from(index.0)])),
+        StyleColor::Rgb(color) => Some(terminal_color(color)),
+    }
+}
+
+fn terminal_color(color: RgbColor) -> TerminalRgb {
+    TerminalRgb::new(color.r, color.g, color.b)
 }
 
 fn rgb_to_hex(color: RgbColor) -> String {
-    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    terminal_color(color).to_string()
 }
 
 pub fn apply_terminal_palette(
@@ -228,7 +270,7 @@ pub fn apply_terminal_palette(
 }
 
 fn terminal_rgb(color: &str) -> RgbColor {
-    let color = crate::terminal_palette::TerminalRgb::from_hex(color);
+    let color = TerminalRgb::from_hex(color);
     RgbColor {
         r: color.red,
         g: color.green,
@@ -290,7 +332,10 @@ mod tests {
         let mut snapshotter = GhosttySnapshotter::new().expect("snapshotter");
         let snapshot = snapshotter.snapshot(&terminal).expect("snapshot");
 
-        assert_eq!(snapshot.lines[0][0].fg.as_deref(), Some("#123456"));
+        assert_eq!(
+            snapshot.lines[0][0].fg,
+            Some(TerminalRgb::from_hex("#123456"))
+        );
     }
 
     #[test]
@@ -347,8 +392,8 @@ mod tests {
         let snapshot = snapshotter.snapshot(&terminal).expect("snapshot");
 
         assert_eq!(
-            snapshot.lines[0][0].fg.as_deref(),
-            Some(default_terminal_palette().indexed[1])
+            snapshot.lines[0][0].fg,
+            Some(TerminalRgb::from_hex(default_terminal_palette().indexed[1]))
         );
     }
 

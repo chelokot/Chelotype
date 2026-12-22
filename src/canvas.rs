@@ -2,15 +2,16 @@ use crate::config::{
     CursorBlinkAnimation, CursorBlinking, CursorCornerStyle, CursorShape, CursorStyle,
 };
 use crate::frame_scheduler::{FrameDemand, FrameScheduler};
-use crate::render::{RenderFrame, RenderRegion, RenderRun, RenderStyle};
+use crate::render::{LinePaint, RenderFrame, RenderRun, RenderStyle};
 use crate::terminal_font::{TerminalFontMetrics, layout_for_size, metrics_for_widget_size};
-use crate::terminal_palette::default_terminal_palette;
+use crate::terminal_palette::{TerminalRgb, default_terminal_palette};
 use crate::workspace_render::WorkspaceRenderFrame;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,7 @@ const BLINK_OPACITY_STEP: f64 = 0.02;
 const BLINK_SAMPLE: Duration = Duration::from_millis(4);
 const CONTINUOUS_FRAME_LIMIT: Duration = Duration::from_millis(16);
 const PALETTE_TRANSITION_DURATION: Duration = Duration::from_millis(300);
-const MAX_TEXT_LAYOUT_CACHE_ENTRIES: usize = 4096;
-const MAX_INPUT_LAYOUT_PANES: usize = 16;
+const PAINT_CACHE_GENERATION: usize = 2048;
 const TERMINAL_CANVAS_PADDING_PX: f64 = 6.0;
 const TERMINAL_PREVIEW_RADIUS_PX: f64 = 6.0;
 
@@ -152,7 +152,7 @@ impl TerminalCanvas {
         let cursor_blinking_enabled_override = Rc::new(Cell::new(None::<bool>));
         let font_size_override = Rc::new(Cell::new(None::<f64>));
         let scroll_visual_offset_px = Rc::new(Cell::new(0.0));
-        let text_layout_cache = Rc::new(RefCell::new(TextLayoutCache::default()));
+        let paint_cache = Rc::new(RefCell::new(PaintCache::default()));
         let last_paint_started = Rc::new(Cell::new(None::<Instant>));
         let draw_render = render.clone();
         let draw_scroll_underlay = scroll_underlay.clone();
@@ -163,7 +163,7 @@ impl TerminalCanvas {
         let draw_cursor_blink_animation_override = cursor_blink_animation_override.clone();
         let draw_font_size_override = font_size_override.clone();
         let draw_scroll_visual_offset_px = scroll_visual_offset_px.clone();
-        let draw_text_layout_cache = text_layout_cache.clone();
+        let draw_paint_cache = paint_cache.clone();
         let draw_last_paint_started = last_paint_started.clone();
         area.set_paint(move |widget, snapshot| {
             let (width, height) = (widget.width(), widget.height());
@@ -177,9 +177,9 @@ impl TerminalCanvas {
             let now = Instant::now();
             let render = draw_render.borrow();
             if let Some(render) = render.as_ref() {
-                let mut text_layout_cache = draw_text_layout_cache.borrow_mut();
+                let mut paint_cache = draw_paint_cache.borrow_mut();
                 let mut paint_resources = PaintResources {
-                    text_layout_cache: &mut text_layout_cache,
+                    cache: &mut paint_cache,
                     stats: PaintStats::default(),
                 };
                 let paint = CanvasPaint {
@@ -708,7 +708,7 @@ fn draw_canvas_render(
     paint_resources: &mut PaintResources<'_>,
     paint: CanvasPaint,
 ) {
-    let Some(metrics) = metrics_for_widget_size(widget, paint.font_size_pt) else {
+    let Some(metrics) = paint_resources.cache.sync(widget, paint.font_size_pt) else {
         return;
     };
     let padding = terminal_canvas_padding(widget);
@@ -717,9 +717,6 @@ fn draw_canvas_render(
     if content_width <= 0.0 || content_height <= 0.0 {
         return;
     }
-    paint_resources
-        .text_layout_cache
-        .set_font_size(paint.font_size_pt);
     let cursor_paint = CursorPaintState {
         opacity: paint
             .cursor_blink
@@ -749,7 +746,6 @@ fn draw_canvas_render(
                 PaintViewport {
                     scroll_visual_offset_px: paint.scroll_visual_offset_px,
                     visible: (0.0, content_height),
-                    input_cache_key: 0,
                 },
             );
             if let Some(CanvasRenderFrame::Single(underlay)) = scroll_underlay {
@@ -763,7 +759,6 @@ fn draw_canvas_render(
                     PaintRect {
                         width: content_width,
                         height: content_height,
-                        input_cache_key: 0,
                     },
                 );
             }
@@ -833,11 +828,7 @@ fn draw_workspace_scroll_underlay(
         metrics,
         paint_resources,
         scroll_visual_offset_px,
-        PaintRect {
-            width,
-            height,
-            input_cache_key: underlay_pane.pane_id,
-        },
+        PaintRect { width, height },
     );
     snapshot.restore();
     snapshot.pop();
@@ -876,7 +867,6 @@ fn draw_scroll_underlay_frame_in_rect(
         PaintViewport {
             scroll_visual_offset_px: underlay.scroll_visual_offset_px,
             visible: (underlay.clip_y, underlay.clip_y + underlay.clip_height),
-            input_cache_key: rect.input_cache_key,
         },
     );
     snapshot.pop();
@@ -930,30 +920,18 @@ fn draw_render_frame(
         viewport.visible.0 - viewport.scroll_visual_offset_px,
         viewport.visible.1 - viewport.scroll_visual_offset_px,
     );
-    paint_resources.text_layout_cache.sync_signature(widget);
-    paint_resources
-        .text_layout_cache
-        .prepare_visible_input_lines(
-            viewport.input_cache_key,
-            &render.lines,
-            Some((clip_top, clip_bottom)),
-            line_height,
-        );
     for line in &render.lines {
         let top = line.row as f64 * line_height;
         if !row_intersects_clip(top, line_height, clip_top, clip_bottom) {
             continue;
         }
         paint_resources.stats.rows += 1;
-        draw_render_line(
-            widget,
-            snapshot,
-            line,
-            metrics,
-            paint_resources.text_layout_cache,
-            &mut paint_resources.stats,
-            top,
-        );
+        if let Some(row) = paint_resources.row(widget, line, metrics) {
+            snapshot.save();
+            snapshot.translate(&point(0.0, top));
+            snapshot.append_node(&row);
+            snapshot.restore();
+        }
     }
 
     let opacity = cursor_paint.opacity.clamp(0.0, 1.0);
@@ -966,7 +944,7 @@ fn draw_render_frame(
                 preedit,
                 line_height,
                 cell_width,
-                paint_resources.text_layout_cache.font_size_pt,
+                paint_resources.cache.font_size_pt,
             );
         } else {
             draw_cursor(
@@ -987,7 +965,7 @@ fn draw_render_frame(
             preedit,
             line_height,
             cell_width,
-            paint_resources.text_layout_cache.font_size_pt,
+            paint_resources.cache.font_size_pt,
         );
     }
     snapshot.restore();
@@ -996,46 +974,6 @@ fn draw_render_frame(
 fn row_intersects_clip(row_top: f64, line_height: f64, clip_top: f64, clip_bottom: f64) -> bool {
     let row_bottom = row_top + line_height;
     row_bottom >= clip_top && row_top <= clip_bottom
-}
-
-fn draw_render_line(
-    widget: &gtk::DrawingArea,
-    snapshot: &gtk::Snapshot,
-    line: &crate::render::RenderLine,
-    metrics: TerminalFontMetrics,
-    text_layout_cache: &mut TextLayoutCache,
-    stats: &mut PaintStats,
-    top: f64,
-) {
-    let cell_width = metrics.cell_width;
-    let line_height = metrics.line_height;
-    for run in &line.runs {
-        draw_run_background(snapshot, run, cell_width, line_height, top);
-    }
-    for run in &line.runs {
-        if run.text.trim().is_empty() {
-            continue;
-        }
-        let left = run.start_column as f64 * cell_width;
-        let layout = layout_for_paint(
-            widget,
-            text_layout_cache,
-            stats,
-            &run.markup,
-            line.region == RenderRegion::Input,
-        );
-        snapshot.push_clip(&rect(
-            left,
-            top,
-            run.columns as f64 * cell_width,
-            line_height,
-        ));
-        snapshot.save();
-        snapshot.translate(&point(left, top));
-        snapshot.append_layout(&layout, &widget.style_context().color());
-        snapshot.restore();
-        snapshot.pop();
-    }
 }
 
 fn draw_workspace_render(
@@ -1071,7 +1009,6 @@ fn draw_workspace_render(
                     0.0
                 },
                 visible: (0.0, height),
-                input_cache_key: pane.pane_id,
             },
         );
         snapshot.restore();
@@ -1120,217 +1057,196 @@ struct CanvasLayer {
 struct PaintRect {
     width: f64,
     height: f64,
-    input_cache_key: u64,
 }
 
 #[derive(Clone, Copy)]
 struct PaintViewport {
     scroll_visual_offset_px: f64,
     visible: (f64, f64),
-    input_cache_key: u64,
 }
 
 #[derive(Default)]
 struct PaintStats {
     rows: u64,
+    row_misses: u64,
     layout_hits: u64,
     layout_misses: u64,
-    history_layout_misses: u64,
 }
 
 impl PaintStats {
     fn record(&self) {
         crate::perf_trace::record_counter("gtk_paint_rows", self.rows);
+        crate::perf_trace::record_counter("gtk_row_cache_misses", self.row_misses);
         crate::perf_trace::record_counter("gtk_layout_cache_hits", self.layout_hits);
         crate::perf_trace::record_counter("gtk_layout_cache_misses", self.layout_misses);
-        crate::perf_trace::record_counter(
-            "gtk_history_layout_cache_misses",
-            self.history_layout_misses,
-        );
     }
 }
 
 struct PaintResources<'a> {
-    text_layout_cache: &'a mut TextLayoutCache,
+    cache: &'a mut PaintCache,
     stats: PaintStats,
 }
 
-fn layout_for_paint(
-    widget: &gtk::DrawingArea,
-    text_layout_cache: &mut TextLayoutCache,
-    stats: &mut PaintStats,
-    markup: &str,
-    input: bool,
-) -> pango::Layout {
-    match text_layout_cache.layout_for(widget, markup, input) {
-        CachedLayout::Hit(layout) => {
-            stats.layout_hits += 1;
-            layout
+impl PaintResources<'_> {
+    fn row(
+        &mut self,
+        widget: &gtk::DrawingArea,
+        line: &LinePaint,
+        metrics: TerminalFontMetrics,
+    ) -> Option<gsk::RenderNode> {
+        if let Some(row) = self.cache.rows.get(line.key) {
+            return row;
         }
-        CachedLayout::Miss(layout) => {
-            stats.layout_misses += 1;
-            if !input {
-                stats.history_layout_misses += 1;
+        self.stats.row_misses += 1;
+        let snapshot = gtk::Snapshot::new();
+        for run in &line.runs {
+            draw_run_background(&snapshot, run, metrics);
+        }
+        for run in &line.runs {
+            if !run.text.trim().is_empty() {
+                self.draw_run_text(widget, &snapshot, run, metrics);
             }
+        }
+        let row = snapshot.to_node();
+        self.cache.rows.insert(line.key, row.clone());
+        row
+    }
+
+    fn draw_run_text(
+        &mut self,
+        widget: &gtk::DrawingArea,
+        snapshot: &gtk::Snapshot,
+        run: &RenderRun,
+        metrics: TerminalFontMetrics,
+    ) {
+        let mut hasher = DefaultHasher::new();
+        (&run.text, run.style).hash(&mut hasher);
+        let key = hasher.finish();
+        let layout = if let Some(layout) = self.cache.layouts.get(key) {
+            self.stats.layout_hits += 1;
             layout
+        } else {
+            self.stats.layout_misses += 1;
+            let layout = crate::terminal_font::layout_for_size_with_letter_spacing(
+                widget,
+                &run_markup(&run.style, &run.text),
+                self.cache.font_size_pt,
+                self.cache.letter_spacing,
+            );
+            self.cache.layouts.insert(key, layout.clone());
+            layout
+        };
+        let left = run.start_column as f64 * metrics.cell_width;
+        snapshot.push_clip(&rect(
+            left,
+            0.0,
+            run.columns as f64 * metrics.cell_width,
+            metrics.line_height,
+        ));
+        snapshot.save();
+        snapshot.translate(&point(left, 0.0));
+        snapshot.append_layout(&layout, &self.cache.foreground);
+        snapshot.restore();
+        snapshot.pop();
+    }
+}
+
+struct GenerationalCache<Value> {
+    recent: HashMap<u64, Value>,
+    previous: HashMap<u64, Value>,
+}
+
+impl<Value> Default for GenerationalCache<Value> {
+    fn default() -> Self {
+        Self {
+            recent: HashMap::new(),
+            previous: HashMap::new(),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-struct TextLayoutCacheSignature {
-    font_size_tenths: u32,
-    text_scale_micros: u32,
-    line_spacing_tenths: u32,
-    column_spacing_tenths: u32,
-    device_scale_micros: u32,
+impl<Value: Clone> GenerationalCache<Value> {
+    fn get(&mut self, key: u64) -> Option<Value> {
+        if let Some(value) = self.recent.get(&key) {
+            return Some(value.clone());
+        }
+        let value = self.previous.remove(&key)?;
+        self.insert(key, value.clone());
+        Some(value)
+    }
+
+    fn insert(&mut self, key: u64, value: Value) {
+        if self.recent.len() >= PAINT_CACHE_GENERATION {
+            self.previous = std::mem::take(&mut self.recent);
+        }
+        self.recent.insert(key, value);
+    }
 }
 
-#[derive(Default)]
-struct TextLayoutCache {
-    signature: Option<TextLayoutCacheSignature>,
+#[derive(PartialEq)]
+struct PaintSignature {
+    font: pango::FontDescription,
+    line_spacing: f64,
+    column_spacing: f64,
+    device_scale: f64,
+    foreground: gdk::RGBA,
+}
+
+struct PaintCache {
+    signature: Option<PaintSignature>,
+    metrics: Option<TerminalFontMetrics>,
     font_size_pt: f64,
     letter_spacing: i32,
-    layouts: HashMap<String, pango::Layout>,
-    input_layouts: HashMap<u64, InputTextLayoutCache>,
-    input_cache_generation: u64,
-    active_input_cache_key: u64,
+    foreground: gdk::RGBA,
+    layouts: GenerationalCache<pango::Layout>,
+    rows: GenerationalCache<Option<gsk::RenderNode>>,
 }
 
-#[derive(Default)]
-struct InputTextLayoutCache {
-    input_paint_keys: Vec<u64>,
-    input_layouts: HashMap<String, pango::Layout>,
-    previous_input_paint_keys: Vec<u64>,
-    previous_input_layouts: HashMap<String, pango::Layout>,
-    use_previous_input_layouts: bool,
-    last_used_generation: u64,
-}
-
-enum CachedLayout {
-    Hit(pango::Layout),
-    Miss(pango::Layout),
-}
-
-impl TextLayoutCache {
-    fn set_font_size(&mut self, font_size_pt: f64) {
-        if self.font_size_pt.to_bits() != font_size_pt.to_bits() {
-            self.font_size_pt = font_size_pt;
-            self.signature = None;
-            self.layouts.clear();
-            self.input_layouts.clear();
-            self.input_cache_generation = 0;
-        }
-    }
-
-    fn prepare_visible_input_lines(
-        &mut self,
-        input_cache_key: u64,
-        lines: &[crate::render::RenderLine],
-        vertical_clip: Option<(f64, f64)>,
-        line_height: f64,
-    ) {
-        let paint_keys = lines
-            .iter()
-            .filter(|line| {
-                line.region == RenderRegion::Input
-                    && !vertical_clip.is_some_and(|(clip_top, clip_bottom)| {
-                        !row_intersects_clip(
-                            line.row as f64 * line_height,
-                            line_height,
-                            clip_top,
-                            clip_bottom,
-                        )
-                    })
-            })
-            .map(|line| line.paint_key)
-            .collect::<Vec<_>>();
-        if paint_keys.is_empty() {
-            return;
-        }
-        self.active_input_cache_key = input_cache_key;
-        self.input_cache_generation = self.input_cache_generation.wrapping_add(1);
-        if !self.input_layouts.contains_key(&input_cache_key)
-            && self.input_layouts.len() >= MAX_INPUT_LAYOUT_PANES
-            && let Some(evicted) = self
-                .input_layouts
-                .iter()
-                .min_by_key(|(_, cache)| cache.last_used_generation)
-                .map(|(key, _)| *key)
-        {
-            self.input_layouts.remove(&evicted);
-        }
-        let cache = self.input_layouts.entry(input_cache_key).or_default();
-        cache.last_used_generation = self.input_cache_generation;
-        if cache.input_paint_keys == paint_keys {
-            cache.use_previous_input_layouts = false;
-        } else if cache.previous_input_paint_keys == paint_keys {
-            cache.use_previous_input_layouts = true;
-        } else {
-            cache.previous_input_paint_keys = std::mem::take(&mut cache.input_paint_keys);
-            cache.previous_input_layouts = std::mem::take(&mut cache.input_layouts);
-            cache.input_paint_keys = paint_keys;
-            cache.use_previous_input_layouts = false;
-        }
-    }
-
-    fn layout_for(&mut self, widget: &gtk::DrawingArea, markup: &str, input: bool) -> CachedLayout {
-        self.sync_signature(widget);
-        let font_size_pt = self.font_size_pt;
-        let letter_spacing = self.letter_spacing;
-        let layouts = if input {
-            let cache = self
-                .input_layouts
-                .get_mut(&self.active_input_cache_key)
-                .expect("visible input layout cache");
-            if cache.use_previous_input_layouts {
-                &mut cache.previous_input_layouts
-            } else {
-                &mut cache.input_layouts
-            }
-        } else {
-            &mut self.layouts
-        };
-        if let Some(layout) = layouts.get(markup) {
-            return CachedLayout::Hit(layout.clone());
-        }
-        if layouts.len() >= MAX_TEXT_LAYOUT_CACHE_ENTRIES {
-            layouts.clear();
-        }
-        let layout = crate::terminal_font::layout_for_size_with_letter_spacing(
-            widget,
-            markup,
-            font_size_pt,
-            letter_spacing,
-        );
-        layouts.insert(markup.to_string(), layout.clone());
-        CachedLayout::Miss(layout)
-    }
-
-    fn sync_signature(&mut self, widget: &gtk::DrawingArea) {
-        let signature = TextLayoutCacheSignature::for_widget(widget, self.font_size_pt);
-        if self.signature != Some(signature) {
-            self.signature = Some(signature);
-            self.letter_spacing =
-                crate::terminal_font::letter_spacing_for_widget_size(widget, self.font_size_pt);
-            self.layouts.clear();
-            self.input_layouts.clear();
-            self.input_cache_generation = 0;
-        }
-    }
-}
-
-impl TextLayoutCacheSignature {
-    fn for_widget(widget: &gtk::DrawingArea, font_size_pt: f64) -> Self {
+impl Default for PaintCache {
+    fn default() -> Self {
         Self {
-            font_size_tenths: (font_size_pt * 10.0).round() as u32,
-            text_scale_micros: (crate::terminal_font::text_scale_for_widget(widget) * 1_000_000.0)
-                .round() as u32,
-            line_spacing_tenths: (crate::config::line_spacing() * 10.0).round() as u32,
-            column_spacing_tenths: (crate::config::column_spacing() * 10.0).round() as u32,
-            device_scale_micros: (crate::terminal_font::device_scale(widget) * 1_000_000.0).round()
-                as u32,
+            signature: None,
+            metrics: None,
+            font_size_pt: 0.0,
+            letter_spacing: 0,
+            foreground: gdk::RGBA::WHITE,
+            layouts: GenerationalCache::default(),
+            rows: GenerationalCache::default(),
         }
+    }
+}
+
+impl PaintCache {
+    fn sync(
+        &mut self,
+        widget: &gtk::DrawingArea,
+        font_size_pt: f64,
+    ) -> Option<TerminalFontMetrics> {
+        let foreground = widget.style_context().color();
+        let signature = PaintSignature {
+            font: crate::terminal_font::description_for_size_and_text_scale(
+                font_size_pt,
+                crate::terminal_font::text_scale_for_widget(widget),
+            ),
+            line_spacing: crate::config::line_spacing(),
+            column_spacing: crate::config::column_spacing(),
+            device_scale: crate::terminal_font::device_scale(widget),
+            foreground,
+        };
+        if self.signature.as_ref() != Some(&signature) {
+            *self = Self {
+                signature: Some(signature),
+                metrics: metrics_for_widget_size(widget, font_size_pt),
+                font_size_pt,
+                letter_spacing: crate::terminal_font::letter_spacing_for_widget_size(
+                    widget,
+                    font_size_pt,
+                ),
+                foreground,
+                ..Self::default()
+            };
+        }
+        self.metrics
     }
 }
 
@@ -2012,21 +1928,15 @@ impl CursorIdentity {
     }
 }
 
-fn draw_run_background(
-    snapshot: &gtk::Snapshot,
-    run: &RenderRun,
-    cell_width: f64,
-    line_height: f64,
-    top: f64,
-) {
-    if let Some(color) = run.style.bg.as_deref().and_then(parse_hex_color) {
+fn draw_run_background(snapshot: &gtk::Snapshot, run: &RenderRun, metrics: TerminalFontMetrics) {
+    if let Some(color) = run.style.bg {
         snapshot.append_color(
-            &color,
+            &rgba(color),
             &rect(
-                run.start_column as f64 * cell_width,
-                top,
-                run.columns as f64 * cell_width,
-                line_height,
+                run.start_column as f64 * metrics.cell_width,
+                0.0,
+                run.columns as f64 * metrics.cell_width,
+                metrics.line_height,
             ),
         );
     }
@@ -2476,7 +2386,7 @@ fn draw_preedit(
     );
 
     let style = RenderStyle {
-        fg: Some(default_terminal_palette().foreground.to_string()),
+        fg: Some(default_terminal_palette().foreground_rgb()),
         bg: None,
         bold: false,
         italic: false,
@@ -2484,14 +2394,7 @@ fn draw_preedit(
         strikeout: false,
         selected: false,
     };
-    let run = RenderRun {
-        start_column: preedit.column.max(0) as usize,
-        columns,
-        text: preedit.text.clone(),
-        markup: run_markup(&style, &preedit.text),
-        style,
-    };
-    let layout = layout_for_size(widget, &run.markup, font_size_pt);
+    let layout = layout_for_size(widget, &run_markup(&style, &preedit.text), font_size_pt);
     snapshot.save();
     snapshot.translate(&point(x, y));
     snapshot.append_layout(&layout, &widget.style_context().color());
@@ -2536,6 +2439,15 @@ fn push_style_markup(span: &mut String, style: &RenderStyle) {
     }
 }
 
+fn rgba(color: TerminalRgb) -> gdk::RGBA {
+    gdk::RGBA::new(
+        f32::from(color.red) / 255.0,
+        f32::from(color.green) / 255.0,
+        f32::from(color.blue) / 255.0,
+        1.0,
+    )
+}
+
 fn parse_hex_color(value: &str) -> Option<gdk::RGBA> {
     let value = value.strip_prefix('#')?;
     if value.len() != 6 {
@@ -2564,7 +2476,6 @@ fn markup_escape(ch: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{RenderLine, RenderRegion, RenderRun};
     use serial_test::serial;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2594,7 +2505,7 @@ mod tests {
     #[test]
     fn run_markup_escapes_text_and_preserves_style() {
         let style = RenderStyle {
-            fg: Some("#ff0000".to_string()),
+            fg: Some(TerminalRgb::from_hex("#ff0000")),
             bg: None,
             bold: true,
             italic: true,
@@ -2602,44 +2513,26 @@ mod tests {
             strikeout: true,
             selected: false,
         };
-        let run = RenderRun {
-            start_column: 0,
-            columns: 1,
-            text: "<&>".to_string(),
-            markup: run_markup(&style, "<&>"),
-            style,
-        };
-        assert!(run.markup.contains("foreground=\"#ff0000\""));
-        assert!(run.markup.contains("weight=\"bold\""));
-        assert!(run.markup.contains("style=\"italic\""));
-        assert!(run.markup.contains("underline=\"single\""));
-        assert!(run.markup.contains("strikethrough=\"true\""));
-        assert!(run.markup.contains("&lt;&amp;&gt;"));
+        let markup = run_markup(&style, "<&>");
+        assert!(markup.contains("foreground=\"#ff0000\""));
+        assert!(markup.contains("weight=\"bold\""));
+        assert!(markup.contains("style=\"italic\""));
+        assert!(markup.contains("underline=\"single\""));
+        assert!(markup.contains("strikethrough=\"true\""));
+        assert!(markup.contains("&lt;&amp;&gt;"));
     }
 
     #[test]
-    fn input_layout_generations_are_isolated_per_pane() {
-        let input_line = |text: &str| {
-            RenderLine::new(
-                0,
-                RenderRegion::Input,
-                text.to_string(),
-                String::new(),
-                Vec::new(),
-                Vec::new(),
-            )
-        };
-        let mut cache = TextLayoutCache::default();
-        for (pane_id, text) in [(1, "first"), (2, "second"), (3, "third")] {
-            cache.prepare_visible_input_lines(pane_id, &[input_line(text)], None, 20.0);
+    fn paint_cache_keeps_used_entries_and_forgets_stale_ones() {
+        let mut cache = GenerationalCache::default();
+        cache.insert(0, "visible");
+        cache.insert(1, "scrolled away");
+        for key in 2..(3 * PAINT_CACHE_GENERATION as u64) {
+            assert_eq!(cache.get(0), Some("visible"));
+            cache.insert(key, "output");
         }
-
-        assert_eq!(cache.input_layouts.len(), 3);
-        let second_keys = cache.input_layouts[&2].input_paint_keys.clone();
-        let third_keys = cache.input_layouts[&3].input_paint_keys.clone();
-        cache.prepare_visible_input_lines(1, &[input_line("changed")], None, 20.0);
-        assert_eq!(cache.input_layouts[&2].input_paint_keys, second_keys);
-        assert_eq!(cache.input_layouts[&3].input_paint_keys, third_keys);
+        assert_eq!(cache.get(1), None);
+        assert!(cache.recent.len() + cache.previous.len() <= 2 * PAINT_CACHE_GENERATION);
     }
 
     #[test]

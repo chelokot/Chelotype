@@ -2,9 +2,14 @@ use crate::backend::RenderableContentOwned;
 use crate::cell_text::{is_wide_spacer, push_cell_text};
 use crate::command_blocks::{CommandBlock, command_blocks};
 use crate::selection::{GridPoint, SelectionRange};
-use crate::terminal_grid::{TerminalCell, TerminalSemanticPrompt};
-use serde::Serialize;
+use crate::terminal_grid::{TerminalCell, TerminalLine, TerminalSemanticPrompt};
+use crate::terminal_palette::TerminalRgb;
+use serde::{Serialize, Serializer};
 use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+use std::sync::Arc;
+
+const SELECTION_BACKGROUND: TerminalRgb = TerminalRgb::new(0x26, 0x4f, 0x78);
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RenderCursor {
@@ -34,12 +39,22 @@ pub enum RenderRegion {
 pub struct RenderLine {
     pub row: usize,
     pub region: RenderRegion,
-    pub text: String,
+    #[serde(flatten, serialize_with = "serialize_paint")]
+    pub paint: Arc<LinePaint>,
     pub markup: String,
     pub cells: Vec<RenderCell>,
+}
+
+fn serialize_paint<S: Serializer>(paint: &LinePaint, serializer: S) -> Result<S::Ok, S::Error> {
+    paint.serialize(serializer)
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct LinePaint {
+    pub text: String,
     pub runs: Vec<RenderRun>,
     #[serde(skip)]
-    pub paint_key: u64,
+    pub key: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -55,14 +70,13 @@ pub struct RenderRun {
     pub start_column: usize,
     pub columns: usize,
     pub text: String,
-    pub markup: String,
     pub style: RenderStyle,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct RenderStyle {
-    pub fg: Option<String>,
-    pub bg: Option<String>,
+    pub fg: Option<TerminalRgb>,
+    pub bg: Option<TerminalRgb>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -161,31 +175,24 @@ impl Renderer {
         let mut lines = Vec::with_capacity(content.lines.len());
         let input_range = input_region_range(content);
         for (idx, line) in content.lines.iter().enumerate() {
-            let line_render = build_line_render(line, idx, selection, detail);
-            if input_range.contains(&idx) {
-                detail.push_input_markup(&mut input_markup, &line_render.markup);
-                if idx as i32 == content.cursor_line {
-                    input_text = line_render.text.clone();
-                }
-                lines.push(RenderLine::new(
-                    idx,
-                    RenderRegion::Input,
-                    line_render.text,
-                    line_render.markup,
-                    line_render.cells,
-                    line_render.runs,
-                ));
+            let region = if input_range.contains(&idx) {
+                RenderRegion::Input
             } else {
-                detail.push_history_markup(&mut history_markup, &line_render.markup, idx, content);
-                lines.push(RenderLine::new(
-                    idx,
-                    RenderRegion::History,
-                    line_render.text,
-                    line_render.markup,
-                    line_render.cells,
-                    line_render.runs,
-                ));
+                RenderRegion::History
+            };
+            let rendered = RenderLine::new(line, idx, region, selection, detail);
+            match region {
+                RenderRegion::Input => {
+                    detail.push_input_markup(&mut input_markup, &rendered.markup);
+                    if idx as i32 == content.cursor_line {
+                        input_text = rendered.text.clone();
+                    }
+                }
+                RenderRegion::History => {
+                    detail.push_history_markup(&mut history_markup, &rendered.markup, idx, content);
+                }
             }
+            lines.push(rendered);
         }
 
         RenderFrame {
@@ -216,33 +223,55 @@ fn cursor_color(content: &RenderableContentOwned) -> String {
 }
 
 impl RenderLine {
-    pub fn new(
+    fn new(
+        line: &TerminalLine,
         row: usize,
         region: RenderRegion,
-        text: String,
-        markup: String,
-        cells: Vec<RenderCell>,
-        runs: Vec<RenderRun>,
+        selection: Option<SelectionRange>,
+        detail: RenderFrameDetail,
     ) -> Self {
-        let paint_key = line_paint_key(region, &text, &runs);
+        let selection = selection.filter(|range| (range.start.row..=range.end.row).contains(&row));
+        let paint = match selection {
+            None => line.paint(),
+            Some(_) => Arc::new(LinePaint::new(line, row, selection)),
+        };
+        let (markup, cells) = if detail.full() {
+            (
+                cells_to_markup(line, row, selection),
+                render_cells(line, row, selection),
+            )
+        } else {
+            Default::default()
+        };
         Self {
             row,
             region,
-            text,
+            paint,
             markup,
             cells,
-            runs,
-            paint_key,
         }
     }
 }
 
-fn line_paint_key(region: RenderRegion, text: &str, runs: &[RenderRun]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    region.hash(&mut hasher);
-    text.hash(&mut hasher);
-    runs.hash(&mut hasher);
-    hasher.finish()
+impl Deref for RenderLine {
+    type Target = LinePaint;
+
+    fn deref(&self) -> &LinePaint {
+        &self.paint
+    }
+}
+
+impl LinePaint {
+    pub fn new(cells: &[TerminalCell], row: usize, selection: Option<SelectionRange>) -> Self {
+        let runs = cells_to_runs(cells, row, selection);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        runs.hash(&mut hasher);
+        Self {
+            text: cells_to_text(cells),
+            runs,
+            key: hasher.finish(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -363,29 +392,15 @@ fn semantic_prompt_input_region(
     }
 }
 
-struct LineRender {
-    text: String,
-    markup: String,
-    cells: Vec<RenderCell>,
-    runs: Vec<RenderRun>,
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct CellStyle {
-    fg: Option<String>,
-    bg: Option<String>,
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    strikeout: bool,
-    selected: bool,
-}
-
-impl CellStyle {
+impl RenderStyle {
     fn from_cell(cell: &TerminalCell, selected: bool) -> Self {
         Self {
-            fg: cell.fg.clone(),
-            bg: cell.bg.clone(),
+            fg: cell.fg,
+            bg: if selected {
+                Some(SELECTION_BACKGROUND)
+            } else {
+                cell.bg
+            },
             bold: cell.bold,
             italic: cell.italic,
             underline: cell.underline,
@@ -395,14 +410,12 @@ impl CellStyle {
     }
 }
 
-fn style_open(style: &CellStyle) -> String {
+fn style_open(style: &RenderStyle) -> String {
     let mut span = String::from("<span");
     if let Some(rgb) = &style.fg {
         span.push_str(&format!(" foreground=\"{}\"", rgb));
     }
-    if style.selected {
-        span.push_str(" background=\"#264f78\"");
-    } else if let Some(bg) = &style.bg {
+    if let Some(bg) = &style.bg {
         span.push_str(&format!(" background=\"{}\"", bg));
     }
     if style.bold {
@@ -430,10 +443,10 @@ fn cells_to_markup(
     let cells = &cells[..significant_len(cells)];
     let mut idx = 0;
     while idx < cells.len() {
-        let style = CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
+        let style = RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
         out.push_str(&style_open(&style));
         while idx < cells.len()
-            && CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
+            && RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
         {
             push_escaped_cell(&mut out, &cells[idx]);
             idx += 1;
@@ -443,7 +456,6 @@ fn cells_to_markup(
     out
 }
 
-#[cfg(test)]
 fn cells_to_runs(
     cells: &[TerminalCell],
     row: usize,
@@ -454,119 +466,48 @@ fn cells_to_runs(
     let mut idx = 0;
     while idx < cells.len() {
         let start = idx;
-        let style = CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
+        let style = RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
         let mut text = String::new();
         while idx < cells.len()
-            && CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
+            && RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
         {
             push_cell_text(&mut text, &cells[idx]);
             idx += 1;
         }
         if !text.is_empty() {
-            let markup = run_markup(&style, &text);
             runs.push(RenderRun {
                 start_column: start,
                 columns: idx - start,
                 text,
-                markup,
-                style: style.into_render_style(),
+                style,
             });
         }
     }
     runs
 }
 
-fn build_line_render(
+fn render_cells(
     cells: &[TerminalCell],
     row: usize,
     selection: Option<SelectionRange>,
-    detail: RenderFrameDetail,
-) -> LineRender {
-    let cells = &cells[..significant_len(cells)];
-    let mut text = String::new();
-    let mut markup = String::new();
-    let mut render_cells = Vec::new();
-    let mut runs = Vec::new();
-    let mut idx = 0;
-    while idx < cells.len() {
-        let start = idx;
-        let style = CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
-        let mut run_text = String::new();
-        if detail.full() {
-            markup.push_str(&style_open(&style));
-        }
-        while idx < cells.len()
-            && CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
-        {
-            push_cell_text(&mut text, &cells[idx]);
-            push_cell_text(&mut run_text, &cells[idx]);
-            if detail.full() {
-                push_escaped_cell(&mut markup, &cells[idx]);
-            }
-            if detail.full() && !is_wide_spacer(&cells[idx]) {
-                render_cells.push(RenderCell {
-                    column: idx,
-                    columns: if cells[idx].wide { 2 } else { 1 },
-                    text: cells[idx].text.to_string(),
-                    style: CellStyle::from_cell(&cells[idx], is_selected(selection, row, idx))
-                        .into_render_style(),
-                });
-            }
-            idx += 1;
-        }
-        if detail.full() {
-            markup.push_str("</span>");
-        }
-        if !run_text.is_empty() {
-            let run_markup = run_markup(&style, &run_text);
-            runs.push(RenderRun {
-                start_column: start,
-                columns: idx - start,
-                text: run_text,
-                markup: run_markup,
-                style: style.into_render_style(),
-            });
-        }
-    }
-    LineRender {
-        text,
-        markup,
-        cells: render_cells,
-        runs,
-    }
-}
-
-fn run_markup(style: &CellStyle, text: &str) -> String {
-    let mut markup = style_open(style);
-    for ch in text.chars() {
-        push_escaped_char(&mut markup, ch);
-    }
-    markup.push_str("</span>");
-    markup
+) -> Vec<RenderCell> {
+    cells[..significant_len(cells)]
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| !is_wide_spacer(cell))
+        .map(|(column, cell)| RenderCell {
+            column,
+            columns: if cell.wide { 2 } else { 1 },
+            text: cell.text.to_string(),
+            style: RenderStyle::from_cell(cell, is_selected(selection, row, column)),
+        })
+        .collect()
 }
 
 fn is_selected(selection: Option<SelectionRange>, row: usize, column: usize) -> bool {
     selection
         .map(|range| range.contains(GridPoint { row, column }))
         .unwrap_or(false)
-}
-
-impl CellStyle {
-    fn into_render_style(self) -> RenderStyle {
-        RenderStyle {
-            fg: self.fg,
-            bg: if self.selected {
-                Some("#264f78".to_string())
-            } else {
-                self.bg
-            },
-            bold: self.bold,
-            italic: self.italic,
-            underline: self.underline,
-            strikeout: self.strikeout,
-            selected: self.selected,
-        }
-    }
 }
 
 fn cells_to_text(cells: &[TerminalCell]) -> String {
@@ -654,7 +595,7 @@ mod tests {
     #[test]
     fn markup_preserves_styled_blank_tail() {
         let mut styled_blank = TerminalCell::blank();
-        styled_blank.bg = Some("#ff0000".to_string());
+        styled_blank.bg = Some(TerminalRgb::from_hex("#ff0000"));
         let cells = [cell("x"), styled_blank];
         let markup = cells_to_markup(&cells, 0, None);
         assert!(markup.contains(">x</span>"));
@@ -700,30 +641,25 @@ mod tests {
     #[test]
     fn render_cells_keep_exact_columns_across_styled_spaces() {
         let mut suggestion_space = cell(" ");
-        suggestion_space.fg = Some("#737373".to_string());
+        suggestion_space.fg = Some(TerminalRgb::from_hex("#737373"));
         let mut suggestion = cell("s");
-        suggestion.fg = Some("#737373".to_string());
-        let line = build_line_render(
-            &[cell("a"), suggestion_space, suggestion, cell("b")],
-            0,
-            None,
-            RenderFrameDetail::Full,
-        );
-        assert_eq!(line.text, "a sb");
+        suggestion.fg = Some(TerminalRgb::from_hex("#737373"));
+        let cells = [cell("a"), suggestion_space, suggestion, cell("b")];
+        assert_eq!(LinePaint::new(&cells, 0, None).text, "a sb");
         assert_eq!(
-            line.cells
+            render_cells(&cells, 0, None)
                 .iter()
                 .map(|cell| (
                     cell.column,
                     cell.columns,
                     cell.text.as_ref(),
-                    cell.style.fg.as_deref()
+                    cell.style.fg.map(|color| color.to_string())
                 ))
                 .collect::<Vec<_>>(),
             vec![
                 (0, 1, "a", None),
-                (1, 1, " ", Some("#737373")),
-                (2, 1, "s", Some("#737373")),
+                (1, 1, " ", Some("#737373".to_string())),
+                (2, 1, "s", Some("#737373".to_string())),
                 (3, 1, "b", None),
             ]
         );
@@ -777,6 +713,41 @@ mod tests {
         assert_eq!(frame.lines[1].text, "new");
         assert_eq!(frame.lines[1].runs[0].start_column, 0);
         assert_eq!(frame.input_text, "new");
+    }
+
+    #[test]
+    fn unchanged_lines_share_their_rendering_between_frames() {
+        let line =
+            |text: &str| -> TerminalLine { text.chars().map(|ch| cell(&ch.to_string())).collect() };
+        let mut content = RenderableContentOwned {
+            lines: vec![line("first"), line("second"), line("third")],
+            line_metadata: vec![TerminalLineMetadata::default(); 3],
+            cursor_line: 2,
+            cursor_col: 0,
+            cursor_visible: true,
+            display_offset: 0,
+            colors: TerminalColors::default(),
+            mouse: MouseMode::default(),
+        };
+        let before = Renderer::render_frame_for_paint(&content, None);
+        content.lines[1] = line("changed");
+        let after = Renderer::render_frame_for_paint(&content, None);
+        let shared = before
+            .lines
+            .iter()
+            .zip(&after.lines)
+            .map(|(before, after)| Arc::ptr_eq(&before.paint, &after.paint))
+            .collect::<Vec<_>>();
+        assert_eq!(shared, [true, false, true]);
+
+        let selection = SelectionRange::new(
+            GridPoint { row: 0, column: 1 },
+            GridPoint { row: 0, column: 3 },
+        );
+        let selected = Renderer::render_frame_for_paint(&content, Some(selection));
+        assert!(selected.lines[0].runs[1].style.selected);
+        assert!(Arc::ptr_eq(&selected.lines[2].paint, &after.lines[2].paint));
+        assert!(!after.lines[0].runs[0].style.selected);
     }
 
     #[test]

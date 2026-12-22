@@ -498,6 +498,7 @@ summarize_counter gdk_timings_complete
 summarize_counter gtk_render_allocs
 summarize_counter gtk_render_alloc_bytes
 summarize_counter gtk_paint_rows
+summarize_counter gtk_row_cache_misses
 summarize_counter gtk_layout_cache_hits
 summarize_counter gtk_layout_cache_misses
 

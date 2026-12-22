@@ -1,14 +1,15 @@
-use crate::terminal_palette::default_terminal_palette;
+use crate::render::LinePaint;
+use crate::terminal_palette::{TerminalRgb, default_terminal_palette};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalCell {
     pub text: Cow<'static, str>,
-    pub fg: Option<String>,
-    pub bg: Option<String>,
+    pub fg: Option<TerminalRgb>,
+    pub bg: Option<TerminalRgb>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -43,12 +44,16 @@ pub enum TerminalSemanticContent {
     Prompt,
 }
 
-#[derive(Clone, Debug)]
-pub struct TerminalLine {
-    cells: Arc<[TerminalCell]>,
-    character_offsets: Option<Arc<[usize]>>,
-    semantic_contents: Arc<[TerminalSemanticContent]>,
+#[derive(Debug)]
+struct LineData {
+    cells: Vec<TerminalCell>,
+    character_offsets: Option<Vec<usize>>,
+    semantic_contents: Vec<TerminalSemanticContent>,
+    paint: OnceLock<Arc<LinePaint>>,
 }
+
+#[derive(Clone, Debug)]
+pub struct TerminalLine(Arc<LineData>);
 
 impl TerminalLine {
     pub(crate) fn from_cells_with_semantics(
@@ -71,35 +76,45 @@ impl TerminalLine {
                 }
                 offsets.push(offset);
             }
-            Some(offsets.into())
+            Some(offsets)
         };
-        Self {
-            cells: cells.into(),
+        Self(Arc::new(LineData {
+            cells,
             character_offsets,
-            semantic_contents: semantic_contents.into(),
-        }
+            semantic_contents,
+            paint: OnceLock::new(),
+        }))
+    }
+
+    pub fn paint(&self) -> Arc<LinePaint> {
+        self.0
+            .paint
+            .get_or_init(|| Arc::new(LinePaint::new(self, 0, None)))
+            .clone()
     }
 
     pub fn uses_visual_character_offsets(&self) -> bool {
-        self.character_offsets.is_none()
+        self.0.character_offsets.is_none()
     }
 
     pub fn semantic_content(&self, column: usize) -> TerminalSemanticContent {
-        self.semantic_contents
+        self.0
+            .semantic_contents
             .get(column)
             .copied()
             .unwrap_or_default()
     }
 
     pub fn has_semantic_content(&self, semantic: TerminalSemanticContent) -> bool {
-        self.semantic_contents.contains(&semantic)
+        self.0.semantic_contents.contains(&semantic)
     }
 
     pub fn character_offset(&self, column: usize) -> usize {
-        self.character_offsets
+        self.0
+            .character_offsets
             .as_ref()
-            .map(|offsets| offsets[column.min(self.cells.len())])
-            .unwrap_or_else(|| column.min(self.cells.len()))
+            .map(|offsets| offsets[column.min(self.0.cells.len())])
+            .unwrap_or_else(|| column.min(self.0.cells.len()))
     }
 }
 
@@ -120,7 +135,7 @@ impl Deref for TerminalLine {
     type Target = [TerminalCell];
 
     fn deref(&self) -> &Self::Target {
-        &self.cells
+        &self.0.cells
     }
 }
 
@@ -132,7 +147,7 @@ impl AsRef<[TerminalCell]> for TerminalLine {
 
 impl PartialEq for TerminalLine {
     fn eq(&self, other: &Self) -> bool {
-        self.cells == other.cells && self.semantic_contents == other.semantic_contents
+        self.0.cells == other.0.cells && self.0.semantic_contents == other.0.semantic_contents
     }
 }
 

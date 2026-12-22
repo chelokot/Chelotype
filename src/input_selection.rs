@@ -1019,24 +1019,11 @@ pub(crate) fn active_input_end_column(line: &[TerminalCell], cursor: Option<usiz
 }
 
 fn is_fish_autosuggestion_cell(cell: &TerminalCell) -> bool {
-    cell.fg
-        .as_deref()
-        .and_then(parse_hex_rgb)
-        .is_some_and(|(red, green, blue)| {
-            let max_channel = red.max(green).max(blue);
-            let min_channel = red.min(green).min(blue);
-            max_channel <= 160 && max_channel.saturating_sub(min_channel) <= 48
-        })
-}
-
-fn parse_hex_rgb(value: &str) -> Option<(u8, u8, u8)> {
-    let value = value.strip_prefix('#')?;
-    (value.len() == 6).then_some(())?;
-    Some((
-        u8::from_str_radix(&value[0..2], 16).ok()?,
-        u8::from_str_radix(&value[2..4], 16).ok()?,
-        u8::from_str_radix(&value[4..6], 16).ok()?,
-    ))
+    cell.fg.is_some_and(|color| {
+        let max_channel = color.red.max(color.green).max(color.blue);
+        let min_channel = color.red.min(color.green).min(color.blue);
+        max_channel <= 160 && max_channel - min_channel <= 48
+    })
 }
 
 #[cfg(test)]
@@ -1045,6 +1032,7 @@ mod tests {
     use crate::terminal_grid::{
         MouseMode, TerminalColors, TerminalContent, TerminalLineMetadata, TerminalSemanticContent,
     };
+    use crate::terminal_palette::TerminalRgb;
 
     fn content_with_cursor(text: &str, cursor_col: i32) -> TerminalContent {
         TerminalContent {
@@ -1070,7 +1058,7 @@ mod tests {
     fn colored_cell(text: &str, fg: &str) -> TerminalCell {
         TerminalCell {
             text: text.to_string().into(),
-            fg: Some(fg.to_string()),
+            fg: Some(TerminalRgb::from_hex(fg)),
             ..TerminalCell::blank()
         }
     }
@@ -1584,7 +1572,7 @@ mod tests {
             .iter()
             .cloned()
             .map(|mut cell| {
-                cell.fg = Some("#585b70".to_string());
+                cell.fg = Some(TerminalRgb::from_hex("#585b70"));
                 cell
             })
             .collect();
