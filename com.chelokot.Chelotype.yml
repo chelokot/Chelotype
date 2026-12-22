@@ -80,4 +80,4 @@ modules:
         strip-components: 1
       - type: git
         url: https://github.com/chelokot/Chelotype.git
-        commit: feed97140acbe55aa84d4efa97aaa20e8143f35a
+        commit: 965a300aebe0617f31c492c208ef78de309fd4c9
