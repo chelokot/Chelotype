@@ -1,6 +1,7 @@
 use crate::config::{
     CursorBlinkAnimation, CursorBlinking, CursorCornerStyle, CursorShape, CursorStyle,
 };
+use crate::frame_scheduler::{FrameDemand, FrameScheduler};
 use crate::render::{RenderFrame, RenderRegion, RenderRun, RenderStyle};
 use crate::terminal_font::{TerminalFontMetrics, layout_for_size, metrics_for_widget_size};
 use crate::terminal_palette::default_terminal_palette;
@@ -13,6 +14,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+const BLINK_OPACITY_STEP: f64 = 0.02;
+const BLINK_SAMPLE: Duration = Duration::from_millis(4);
+const CONTINUOUS_FRAME_LIMIT: Duration = Duration::from_millis(16);
 const PALETTE_TRANSITION_DURATION: Duration = Duration::from_millis(300);
 const MAX_TEXT_LAYOUT_CACHE_ENTRIES: usize = 4096;
 const MAX_INPUT_LAYOUT_PANES: usize = 16;
@@ -110,6 +114,7 @@ mod imp {
 #[derive(Clone)]
 pub struct TerminalCanvas {
     area: TerminalArea,
+    frame_scheduler: FrameScheduler,
     render: Rc<RefCell<Option<CanvasRenderFrame>>>,
     scroll_underlay: Rc<RefCell<Option<CanvasRenderFrame>>>,
     palette_transition: Rc<RefCell<Option<CanvasFrameTransition>>>,
@@ -251,8 +256,28 @@ impl TerminalCanvas {
             crate::perf_trace::record_duration("gtk_paint", started.elapsed());
         });
 
+        let frame_scheduler = FrameScheduler::default();
+        area.connect_resize({
+            let frame_scheduler = frame_scheduler.clone();
+            move |_, _, _| frame_scheduler.request()
+        });
+        area.connect_realize({
+            let frame_scheduler = frame_scheduler.clone();
+            move |area| {
+                let surface = area
+                    .native()
+                    .and_then(|native| native.surface())
+                    .expect("realized widget surface");
+                surface.connect_scale_notify({
+                    let frame_scheduler = frame_scheduler.clone();
+                    move |_| frame_scheduler.request()
+                });
+            }
+        });
+
         Self {
             area,
+            frame_scheduler,
             render,
             scroll_underlay,
             palette_transition,
@@ -273,6 +298,15 @@ impl TerminalCanvas {
         self.area.upcast_ref()
     }
 
+    pub fn frame_scheduler(&self) -> &FrameScheduler {
+        &self.frame_scheduler
+    }
+
+    pub fn redraw(&self) {
+        self.area.queue_draw();
+        self.frame_scheduler.request();
+    }
+
     pub fn begin_palette_transition(&self) {
         if let Some(render) = self.render.borrow().as_ref() {
             self.pending_palette_transition
@@ -291,22 +325,22 @@ impl TerminalCanvas {
 
     pub fn set_cursor_options_override(&self, options: Option<CursorOptionsOverride>) {
         self.cursor_options_override.set(options);
-        self.area.queue_draw();
+        self.redraw();
     }
 
     pub fn set_font_size_override(&self, font_size_pt: Option<f64>) {
         self.font_size_override.set(font_size_pt);
-        self.area.queue_draw();
+        self.redraw();
     }
 
     pub fn set_cursor_blink_animation_override(&self, animation: Option<CursorBlinkAnimation>) {
         self.cursor_blink_animation_override.set(animation);
-        self.area.queue_draw();
+        self.redraw();
     }
 
     pub fn set_cursor_blinking_enabled_override(&self, enabled: Option<bool>) {
         self.cursor_blinking_enabled_override.set(enabled);
-        self.area.queue_draw();
+        self.redraw();
     }
 
     pub fn set_cursor_motion_suppressed(&self, suppressed: bool) {
@@ -321,7 +355,7 @@ impl TerminalCanvas {
         let identity = {
             let render = self.render.borrow();
             let Some(render) = render.as_ref() else {
-                self.area.queue_draw();
+                self.redraw();
                 return;
             };
             render
@@ -347,7 +381,7 @@ impl TerminalCanvas {
                 self.cursor_blinking_enabled(),
                 now,
             ));
-        self.area.queue_draw();
+        self.redraw();
     }
 
     pub fn set_scroll_visual_offset_px(&self, offset_px: f64) {
@@ -367,7 +401,7 @@ impl TerminalCanvas {
             self.scroll_underlay.borrow_mut().take();
         }
         if queue_draw {
-            self.area.queue_draw();
+            self.redraw();
         }
     }
 
@@ -462,14 +496,14 @@ impl TerminalCanvas {
         let next = self
             .cursor_blink
             .get()
-            .tick(cursor_visible, blink_enabled, now);
+            .tick(cursor_visible, blink_enabled, now)
+            .stopped_after(self.cursor_blink_timeout(), now);
         let current_motion = self.cursor_motion.get();
         let next_motion = current_motion.settle_if_complete(now, self.cursor_options().shape);
         if current_motion != next_motion {
             self.cursor_motion.set(next_motion);
         }
-        let smooth_blinking = cursor_visible
-            && blink_enabled
+        let smooth_blinking = next.reset_at.is_some()
             && self.cursor_blink_animation() == CursorBlinkAnimation::Smooth;
         if self.cursor_blink.get() != next
             || smooth_blinking
@@ -479,6 +513,24 @@ impl TerminalCanvas {
             self.cursor_blink.set(next);
             self.area.queue_draw();
         }
+    }
+
+    pub fn frame_demand(&self) -> FrameDemand {
+        let now = Instant::now();
+        if self.cursor_motion.get().active(now) {
+            return FrameDemand::Continuous;
+        }
+        self.cursor_blink
+            .get()
+            .frame_demand(now, self.cursor_blink_animation())
+    }
+
+    fn cursor_blink_timeout(&self) -> Option<Duration> {
+        (crate::config::cursor_blinking() == CursorBlinking::FollowSystem)
+            .then(gtk::Settings::default)
+            .flatten()
+            .and_then(|settings| u64::try_from(settings.gtk_cursor_blink_timeout()).ok())
+            .map(Duration::from_secs)
     }
 
     fn cursor_options(&self) -> CursorOptions {
@@ -1488,6 +1540,50 @@ impl CursorBlinkState {
             visible: elapsed_periods.is_multiple_of(2),
             cursor: self.cursor,
             reset_at: Some(reset_at),
+        }
+    }
+
+    fn stopped_after(self, timeout: Option<Duration>, now: Instant) -> Self {
+        let expired = self.visible
+            && timeout
+                .zip(self.reset_at)
+                .is_some_and(|(timeout, reset_at)| {
+                    now.saturating_duration_since(reset_at) >= timeout
+                });
+        if expired {
+            Self {
+                reset_at: None,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    fn frame_demand(self, now: Instant, animation: CursorBlinkAnimation) -> FrameDemand {
+        let Some(reset_at) = self.reset_at else {
+            return FrameDemand::Idle;
+        };
+        let interval = cursor_blink_interval();
+        let elapsed = now.saturating_duration_since(reset_at);
+        let until_toggle = Duration::from_millis(
+            (interval.as_millis() - elapsed.as_millis() % interval.as_millis()) as u64,
+        );
+        if animation == CursorBlinkAnimation::Instant {
+            return FrameDemand::WakeIn(until_toggle);
+        }
+        let opacity = cursor_blink_smooth_opacity(elapsed, interval);
+        let mut wait = CONTINUOUS_FRAME_LIMIT;
+        while wait < until_toggle
+            && (cursor_blink_smooth_opacity(elapsed + wait, interval) - opacity).abs()
+                < BLINK_OPACITY_STEP
+        {
+            wait += BLINK_SAMPLE;
+        }
+        if wait <= CONTINUOUS_FRAME_LIMIT {
+            FrameDemand::Continuous
+        } else {
+            FrameDemand::WakeIn(wait)
         }
     }
 

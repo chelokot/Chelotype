@@ -4944,24 +4944,19 @@ fi
     let frame_interval = perf_samples(&perf_trace, "gtk_frame_interval");
     let metrics = perf_samples(&perf_trace, "gtk_metrics");
     assert!(
-        frame_interval.len() >= 40,
-        "split idle produced too few frame interval samples: {}",
+        frame_interval.len() <= 4,
+        "split idle kept the frame clock running: {} frames",
         frame_interval.len()
     );
     assert!(
         render.len() <= 4,
-        "split idle rendered during clean 240 Hz ticks: {} samples",
+        "split idle rendered without new output: {} samples",
         render.len()
     );
     assert!(
         metrics.len() <= 2,
-        "split idle recomputed terminal metrics during clean 240 Hz ticks: {} samples",
+        "split idle recomputed terminal metrics without a resize: {} samples",
         metrics.len()
-    );
-    let frame_interval_p50 = percentile_duration(frame_interval, 50);
-    assert!(
-        frame_interval_p50 <= Duration::from_millis(20),
-        "split idle gtk_frame_interval p50 exceeded Xvfb frame-clock budget: {frame_interval_p50:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

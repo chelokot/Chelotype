@@ -458,7 +458,11 @@ fn backend_dirty_snapshot_only_emits_after_state_changes() {
         snapshot_text(snapshot).contains("dirty-ready")
     });
     assert!(
-        backend.snapshot_renderable_if_dirty().is_none(),
+        backend.snapshot_frame_if_dirty().is_some(),
+        "looking at the content should not swallow the frame that shows it"
+    );
+    assert!(
+        backend.snapshot_frame_if_dirty().is_none(),
         "unchanged terminal should not emit a dirty snapshot"
     );
     assert!(
@@ -474,11 +478,11 @@ fn backend_dirty_snapshot_only_emits_after_state_changes() {
         "resize should be observable before taking a new snapshot"
     );
     assert!(
-        backend.snapshot_renderable_if_dirty().is_some(),
+        backend.snapshot_frame_if_dirty().is_some(),
         "resize should mark the render state dirty"
     );
     assert!(
-        backend.snapshot_renderable_if_dirty().is_none(),
+        backend.snapshot_frame_if_dirty().is_none(),
         "dirty snapshot should be consumed after emission"
     );
     assert!(
@@ -703,4 +707,85 @@ fn backend_selects_only_input_after_fish_two_line_prompt_with_right_prompt() {
             GridPoint { row: 1, column: 5 }
         ))
     );
+}
+
+fn shell_script(script: &str) -> CommandBuilder {
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[test]
+#[serial]
+fn backend_accepts_input_larger_than_the_pty_while_the_program_echoes_it_back() {
+    const PASTE_BYTES: usize = 640 * 1024;
+    let (result_sender, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut backend = TerminalBackend::spawn(shell_script(&format!(
+            "stty raw -echo; printf READY; head -c {PASTE_BYTES} | cat; printf '\\r\\nPASTE_%s\\r\\n' DONE; sleep 5"
+        )))
+        .expect("spawn echoing program");
+        wait_for_text(&mut backend, "READY");
+        backend.write(&vec![b'a'; PASTE_BYTES]).expect("paste");
+        let delivered = wait_for_text(&mut backend, "PASTE_DONE");
+        result_sender.send(delivered).expect("report result");
+    });
+    assert_eq!(
+        result.recv_timeout(Duration::from_secs(70)),
+        Ok(true),
+        "the terminal and the program must not wait for each other"
+    );
+}
+
+#[test]
+#[serial]
+fn backend_hides_a_frame_until_the_program_finishes_drawing_it() {
+    let mut backend = TerminalBackend::spawn(shell_script(
+        "stty -echo; read go; printf '\\033[?2026hHALF_%s' DRAWN; read finish; printf ' FULLY_%s\\033[?2026l' DRAWN; sleep 5",
+    ))
+    .expect("spawn synchronized program");
+    let drawn = |backend: &mut TerminalBackend| {
+        backend
+            .snapshot_frame_if_dirty()
+            .is_some_and(|snapshot| snapshot_contains(&snapshot, "HALF_DRAWN"))
+    };
+    backend.write(b"\n").expect("start frame");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while backend.synchronized_output_hold().is_none() {
+        assert!(Instant::now() < deadline, "synchronized output never began");
+        assert!(!drawn(&mut backend), "half of a frame became visible");
+        sleep(Duration::from_millis(1));
+    }
+    backend.write(b"\n").expect("finish frame");
+    assert!(wait_for_text(&mut backend, "HALF_DRAWN FULLY_DRAWN"));
+}
+
+#[test]
+#[serial]
+fn backend_shows_the_last_output_of_a_program_that_exits_after_a_query() {
+    let mut backend =
+        TerminalBackend::spawn(shell_script("exec printf 'LAST_WORDS\\033[c'")).expect("spawn");
+    sleep(Duration::from_millis(300));
+    assert!(
+        backend
+            .process_output(Duration::from_secs(1))
+            .expect("output of the exited program")
+    );
+    let snapshot = backend.snapshot_renderable().expect("snapshot");
+    assert!(snapshot_contains(&snapshot, "LAST_WORDS"));
+}
+
+fn wait_for_text(backend: &mut TerminalBackend, needle: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if backend.refresh_dirty()
+            && backend
+                .snapshot_renderable()
+                .is_some_and(|snapshot| snapshot_contains(&snapshot, needle))
+        {
+            return true;
+        }
+        sleep(Duration::from_millis(1));
+    }
+    false
 }

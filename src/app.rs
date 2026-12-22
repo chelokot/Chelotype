@@ -5,6 +5,7 @@ use crate::command_blocks::{
     command_block_output_range, command_block_output_range_near_cursor, command_blocks,
 };
 use crate::containers::{LaunchTarget, available_launch_targets};
+use crate::frame_scheduler::{FrameDemand, FrameFlag, OutputPacer};
 use crate::input::{
     CursorDirection, CursorUnit, KeyAction, cursor_move_terminal_bytes, key_to_action,
     key_to_terminal_bytes,
@@ -38,6 +39,7 @@ use crate::workspace_render::{WorkspaceRenderFrame, WorkspaceRenderLayout};
 use adw::Application;
 use adw::prelude::*;
 use gtk::{gio, glib};
+use std::os::fd::AsRawFd;
 
 const APP_ID: &str = "com.chelokot.Chelotype";
 const APP_NAME: &str = "Chelotype";
@@ -73,7 +75,6 @@ fn build_ui(app: &Application) {
         let workspace = workspace_rc.clone();
         app.connect_shutdown(move |_| workspace.borrow_mut().shutdown());
     }
-    let force_snapshot = std::rc::Rc::new(std::cell::Cell::new(true));
 
     let tab_view = adw::TabView::new();
     tab_view.set_visible(false);
@@ -126,8 +127,10 @@ fn build_ui(app: &Application) {
     header.pack_end(&app_menu_button);
 
     let canvas = TerminalCanvas::new();
+    let force_snapshot = FrameFlag::new(canvas.frame_scheduler());
+    force_snapshot.raise();
     let style_provider = gtk::CssProvider::new();
-    let pending_style_refresh = std::rc::Rc::new(std::cell::Cell::new(false));
+    let pending_style_refresh = FrameFlag::new(canvas.frame_scheduler());
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("term-root");
@@ -204,7 +207,7 @@ fn build_ui(app: &Application) {
     ));
     let selection = std::rc::Rc::new(std::cell::Cell::new(None::<SelectionRange>));
     let selection_text = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
-    let selection_dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+    let selection_dirty = FrameFlag::new(canvas.frame_scheduler());
     let keyboard_selection = std::rc::Rc::new(std::cell::Cell::new(None::<DirectedSelectionRange>));
     let preedit = std::rc::Rc::new(std::cell::RefCell::new(None::<PendingPreedit>));
     let last_content = std::rc::Rc::new(std::cell::RefCell::new(None::<RenderableContentOwned>));
@@ -275,7 +278,7 @@ fn build_ui(app: &Application) {
                 return;
             }
             if preedit.borrow_mut().take().is_some() {
-                force_snapshot.set(true);
+                force_snapshot.raise();
             }
             mark_pending_input_latency(&pending_input_latency);
             write_key_with_selection(
@@ -303,7 +306,7 @@ fn build_ui(app: &Application) {
                     cursor: cursor.max(0) as usize,
                 })
             };
-            force_snapshot.set(true);
+            force_snapshot.raise();
         });
     }
     let focus_controller = gtk::EventControllerFocus::new();
@@ -346,6 +349,7 @@ fn build_ui(app: &Application) {
             {
                 return glib::Propagation::Proceed;
             }
+            canvas.frame_scheduler().request();
             let alternate_screen = workspace.borrow_mut().active_alternate_screen();
             if let Some(action) = key_to_action(key, keycode, state) {
                 let action = alternate_screen
@@ -488,21 +492,21 @@ fn build_ui(app: &Application) {
                         mark_pending_input_latency(&pending_input_latency);
                         crate::terminal_font::zoom_in();
                         last_size.set(None);
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                         canvas_widget.queue_draw();
                     }
                     KeyAction::ZoomOut => {
                         mark_pending_input_latency(&pending_input_latency);
                         crate::terminal_font::zoom_out();
                         last_size.set(None);
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                         canvas_widget.queue_draw();
                     }
                     KeyAction::ZoomReset => {
                         mark_pending_input_latency(&pending_input_latency);
                         crate::terminal_font::zoom_reset();
                         last_size.set(None);
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                         canvas_widget.queue_draw();
                     }
                     KeyAction::NewTab => {
@@ -932,7 +936,7 @@ fn build_ui(app: &Application) {
                 if let Some(size) = last_size.get() {
                     let _ = workspace.borrow_mut().resize_active_tab(size);
                 }
-                force_snapshot.set(true);
+                force_snapshot.raise();
                 canvas_widget.queue_draw();
                 return;
             }
@@ -1066,7 +1070,7 @@ fn build_ui(app: &Application) {
                         ));
                         resize.applied_delta_cols += applied_delta;
                         split_resize_drag.set(Some(resize));
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                         canvas_widget.queue_draw();
                     }
                 }
@@ -1108,7 +1112,7 @@ fn build_ui(app: &Application) {
                         target.position,
                     )
                 {
-                    force_snapshot.set(true);
+                    force_snapshot.raise();
                     canvas_widget.queue_draw();
                 }
             }
@@ -1295,7 +1299,7 @@ fn build_ui(app: &Application) {
                             target.position,
                         )
                     {
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                         canvas_widget.queue_draw();
                     }
                 }
@@ -1356,7 +1360,7 @@ fn build_ui(app: &Application) {
                     crate::terminal_font::zoom_out();
                 }
                 last_size.set(None);
-                force_snapshot.set(true);
+                force_snapshot.raise();
                 canvas_widget.queue_draw();
                 return glib::Propagation::Stop;
             }
@@ -1369,8 +1373,8 @@ fn build_ui(app: &Application) {
                         .scroll_active_changed(lines)
                         .unwrap_or(false)
                     {
-                        force_snapshot.set(true);
-                        canvas.widget().queue_draw();
+                        force_snapshot.raise();
+                        canvas.redraw();
                     } else {
                         trace_smooth_scroll(scroll_trace.as_deref(), "limit", lines, 0.0);
                     }
@@ -1382,7 +1386,7 @@ fn build_ui(app: &Application) {
                         .scroll_active_changed(lines)
                         .unwrap_or(false)
                     {
-                        force_snapshot.set(true);
+                        force_snapshot.raise();
                     }
                     canvas_widget.queue_draw();
                     return glib::Propagation::Stop;
@@ -1413,7 +1417,7 @@ fn build_ui(app: &Application) {
                         scroll.remaining_px(),
                     );
                 }
-                canvas.widget().queue_draw();
+                canvas.redraw();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1482,7 +1486,7 @@ fn build_ui(app: &Application) {
                     now.duration_since(previous),
                 );
             }
-            timer_canvas.widget().queue_draw();
+            timer_canvas.redraw();
             glib::ControlFlow::Continue
         });
     }
@@ -1494,8 +1498,41 @@ fn build_ui(app: &Application) {
     let tick_last_completed_frame_timing = last_completed_frame_timing.clone();
     let tick_last_presentation_time = last_presentation_time.clone();
     let tick_last_size = last_size.clone();
-    let session_context_workspace = std::rc::Rc::downgrade(&workspace_rc);
-    canvas.widget().add_tick_callback(move |_, frame_clock| {
+    let session_context = SessionContextWatcher::new(&header, &workspace_rc);
+    connect_terminal_output(&workspace_rc, &canvas);
+    let idle_demand = {
+        let workspace = workspace_rc.clone();
+        let canvas = canvas.clone();
+        let smooth_scroll = smooth_scroll.clone();
+        let last_snapshot = last_snapshot.clone();
+        move || {
+            if workspace.borrow().active_output_pending() {
+                return FrameDemand::Idle;
+            }
+            if smooth_scroll.borrow().is_active() {
+                return FrameDemand::Continuous;
+            }
+            let output_hold = workspace
+                .borrow()
+                .synchronized_output_hold()
+                .map_or(FrameDemand::Idle, FrameDemand::WakeIn);
+            let periodic_snapshot = if snapshot_enabled {
+                FrameDemand::WakeIn(
+                    std::time::Duration::from_secs(1)
+                        .saturating_sub(last_snapshot.borrow().elapsed()),
+                )
+            } else {
+                FrameDemand::Idle
+            };
+            canvas
+                .frame_demand()
+                .sooner(output_hold)
+                .sooner(periodic_snapshot)
+        }
+    };
+    let idle_frame_tick = last_frame_tick.clone();
+    let idle_wall_tick = last_wall_tick.clone();
+    let render_frame = move |frame_clock: &gtk::gdk::FrameClock| {
         let tick_wall_started = std::time::Instant::now();
         if profile_updating_baseline && !started_frame_updating.replace(true) {
             frame_clock.begin_updating();
@@ -1528,13 +1565,13 @@ fn build_ui(app: &Application) {
             &tick_last_presentation_time,
         );
         if profile_frame_baseline || profile_timer_baseline || profile_updating_baseline {
-            tick_canvas.widget().queue_draw();
+            tick_canvas.redraw();
             if profile_frame_baseline {
                 frame_clock.request_phase(gtk::gdk::FrameClockPhase::UPDATE);
                 frame_clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
             }
             record_tick_work(tick_wall_started);
-            return glib::ControlFlow::Continue;
+            return FrameDemand::Continuous;
         }
         let measured_metrics = terminal_metrics_for_widget_cached(
             tick_canvas.widget(),
@@ -1585,8 +1622,11 @@ fn build_ui(app: &Application) {
             frame_clock.request_phase(gtk::gdk::FrameClockPhase::UPDATE);
             frame_clock.request_phase(gtk::gdk::FrameClockPhase::PAINT);
         }
-        let force = force_snapshot.replace(false) || scroll_changed;
-        let selection_changed = selection_dirty.replace(false);
+        let force = force_snapshot.take() || scroll_changed;
+        if force {
+            session_context.watch();
+        }
+        let selection_changed = selection_dirty.take();
         let preedit_state = preedit.borrow().clone();
         let pane_count = workspace_rc.borrow().active_tab_pane_count();
 
@@ -1600,7 +1640,10 @@ fn build_ui(app: &Application) {
                 && ui_e2e.is_none()
             {
                 record_tick_work(tick_wall_started);
-                return glib::ControlFlow::Continue;
+                return idle_demand();
+            }
+            if terminal_changed {
+                session_context.watch();
             }
             let panes = workspace_rc.borrow_mut().snapshot_active_tab_renderables();
             let Some(active_content) = panes
@@ -1609,7 +1652,7 @@ fn build_ui(app: &Application) {
                 .map(|pane| pane.content.clone())
             else {
                 record_tick_work(tick_wall_started);
-                return glib::ControlFlow::Continue;
+                return idle_demand();
             };
             mouse_mode.set(active_content.mouse);
             *last_content.borrow_mut() = Some(active_content.clone());
@@ -1708,7 +1751,7 @@ fn build_ui(app: &Application) {
                 None
             };
             tick_canvas.set_workspace_render(rendered);
-            if tick_pending_style_refresh.replace(false) {
+            if tick_pending_style_refresh.take() {
                 refresh_style(&tick_style_provider);
             }
             record_pending_input_latency(&pending_input_latency);
@@ -1731,7 +1774,7 @@ fn build_ui(app: &Application) {
                 }
                 quit_after_painted_pixels(&app_for_tick, tick_canvas.widget());
                 record_tick_work(tick_wall_started);
-                return glib::ControlFlow::Break;
+                return FrameDemand::Idle;
             }
             if snapshot_due {
                 *last_snapshot.borrow_mut() = std::time::Instant::now();
@@ -1750,26 +1793,25 @@ fn build_ui(app: &Application) {
                 }
             }
             record_tick_work(tick_wall_started);
-            return glib::ControlFlow::Continue;
+            return idle_demand();
         }
 
         active_pane_origin_col.set(0);
         pane_hits.borrow_mut().clear();
         let terminal_content = if force {
             let snapshot_started = std::time::Instant::now();
-            let content = workspace_rc.borrow_mut().snapshot_active_renderable();
+            let content = workspace_rc.borrow_mut().snapshot_active_frame();
             crate::perf_trace::record_duration("gtk_snapshot_forced", snapshot_started.elapsed());
             content
         } else {
             let snapshot_started = std::time::Instant::now();
-            let content = workspace_rc
-                .borrow_mut()
-                .snapshot_active_renderable_if_dirty();
+            let content = workspace_rc.borrow_mut().snapshot_active_frame_if_dirty();
             crate::perf_trace::record_duration("gtk_snapshot_dirty", snapshot_started.elapsed());
             content
         };
         let terminal_changed = terminal_content.is_some();
         if let Some(content) = terminal_content {
+            session_context.watch();
             mouse_mode.set(content.mouse);
             *last_content.borrow_mut() = Some(content);
         }
@@ -1823,7 +1865,7 @@ fn build_ui(app: &Application) {
                 None
             };
             tick_canvas.set_render(rendered);
-            if tick_pending_style_refresh.replace(false) {
+            if tick_pending_style_refresh.take() {
                 refresh_style(&tick_style_provider);
             }
             record_pending_input_latency(&pending_input_latency);
@@ -1846,7 +1888,7 @@ fn build_ui(app: &Application) {
                     let _ = write_snapshot_with_selection(content, "gtk_e2e", visible_selection);
                     quit_after_painted_pixels(&app_for_tick, tick_canvas.widget());
                     record_tick_work(tick_wall_started);
-                    return glib::ControlFlow::Break;
+                    return FrameDemand::Idle;
                 }
             }
         }
@@ -1884,8 +1926,18 @@ fn build_ui(app: &Application) {
             }
         }
         record_tick_work(tick_wall_started);
-        glib::ControlFlow::Continue
-    });
+        idle_demand()
+    };
+    canvas
+        .frame_scheduler()
+        .attach(canvas.widget(), move |frame_clock| {
+            let demand = render_frame(frame_clock);
+            if demand != FrameDemand::Continuous {
+                idle_frame_tick.set(None);
+                idle_wall_tick.set(None);
+            }
+            demand
+        });
 
     let open_startup_preferences = crate::config::take_first_launch_preferences()
         || std::env::var("CHELOTYPE_MEDIA_OPEN_PREFERENCES")
@@ -1894,23 +1946,6 @@ fn build_ui(app: &Application) {
             == Some("1");
 
     window.present();
-
-    let session_context_header = header.downgrade();
-    let last_session_context = std::cell::Cell::new(None);
-    glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
-        let Some(header) = session_context_header.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let Some(workspace) = session_context_workspace.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let context = workspace.borrow().active_session_context();
-        if last_session_context.get() != Some(context) {
-            update_session_context_header(&header, context);
-            last_session_context.set(Some(context));
-        }
-        glib::ControlFlow::Continue
-    });
 
     if open_startup_preferences {
         let window = window.clone();
@@ -2008,10 +2043,10 @@ struct TabContext {
     workspace: std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
     tab_view: adw::TabView,
     tab_pages: std::rc::Rc<std::cell::RefCell<TabPages>>,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
     selection: std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: FrameFlag,
     keyboard_selection: std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 }
 
@@ -2639,10 +2674,10 @@ fn activate_workspace_tab(tabs: &TabContext, id: TabId, size: Option<ScreenSize>
 }
 
 fn force_active_workspace_snapshot(
-    force_snapshot: &std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: &FrameFlag,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     size: Option<ScreenSize>,
     workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
@@ -2656,7 +2691,7 @@ fn force_active_workspace_snapshot(
         selection_dirty,
         keyboard_selection,
     );
-    force_snapshot.set(true);
+    force_snapshot.raise();
 }
 
 #[derive(Clone)]
@@ -2734,7 +2769,7 @@ struct PasteClipboardContext {
     content: std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: FrameFlag,
     keyboard_selection: std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     pending_input_latency: PendingInputLatency,
 }
@@ -2793,7 +2828,7 @@ struct CanvasContextMenuContext {
     content: std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: FrameFlag,
     keyboard_selection: std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     pending_input_latency: PendingInputLatency,
     command_block_output: Option<String>,
@@ -2951,8 +2986,8 @@ fn install_window_actions(
     app: &Application,
     canvas: TerminalCanvas,
     workspace: std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
     last_size: std::rc::Rc<std::cell::Cell<Option<ScreenSize>>>,
 ) {
     let new_window = gio::SimpleAction::new("new-window", None);
@@ -3178,8 +3213,8 @@ fn url_query_value(value: &str) -> String {
 fn show_preferences_dialog(
     parent: &adw::ApplicationWindow,
     canvas: &TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
     last_size: std::rc::Rc<std::cell::Cell<Option<ScreenSize>>>,
 ) {
     let preference_geometry_trace = environment_value("CHELOTYPE_PREFERENCES_GEOMETRY_TRACE");
@@ -3485,8 +3520,8 @@ fn cursor_preferences_page(canvas: &TerminalCanvas) -> adw::PreferencesPage {
 fn appearance_preferences_page(
     parent: &adw::ApplicationWindow,
     canvas: &TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
     last_size: std::rc::Rc<std::cell::Cell<Option<ScreenSize>>>,
 ) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder().title("Appearance").build();
@@ -3528,8 +3563,8 @@ fn appearance_preferences_page(
 
 fn palette_preferences_group(
     canvas: TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
 ) -> adw::PreferencesGroup {
     let show_all = std::rc::Rc::new(std::cell::Cell::new(false));
     let selected_palette = std::rc::Rc::new(std::cell::RefCell::new(
@@ -3644,7 +3679,7 @@ fn palette_preferences_group(
 
 fn spacing_preferences_group(
     canvas: TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
     last_size: std::rc::Rc<std::cell::Cell<Option<ScreenSize>>>,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().build();
@@ -3671,7 +3706,7 @@ fn terminal_spacing_row(
     title: &str,
     value: f64,
     canvas: TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
     last_size: std::rc::Rc<std::cell::Cell<Option<ScreenSize>>>,
     write_value: fn(f64),
 ) -> adw::SpinRow {
@@ -3686,8 +3721,8 @@ fn terminal_spacing_row(
     row.connect_value_notify(move |row| {
         write_value(row.value());
         last_size.set(None);
-        force_snapshot.set(true);
-        canvas.widget().queue_draw();
+        force_snapshot.raise();
+        canvas.redraw();
     });
     row
 }
@@ -3705,8 +3740,8 @@ struct PaletteCardFactory {
     selected_palette: std::rc::Rc<std::cell::RefCell<String>>,
     previews: std::rc::Rc<std::cell::RefCell<Vec<gtk::DrawingArea>>>,
     canvas: TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
 }
 
 impl PaletteCardFactory {
@@ -3805,8 +3840,8 @@ fn palette_preview_card(
     selected_palette: std::rc::Rc<std::cell::RefCell<String>>,
     previews: std::rc::Rc<std::cell::RefCell<Vec<gtk::DrawingArea>>>,
     canvas: TerminalCanvas,
-    force_snapshot: std::rc::Rc<std::cell::Cell<bool>>,
-    pending_style_refresh: std::rc::Rc<std::cell::Cell<bool>>,
+    force_snapshot: FrameFlag,
+    pending_style_refresh: FrameFlag,
 ) -> gtk::Button {
     let preview = gtk::DrawingArea::builder()
         .width_request(188)
@@ -3840,15 +3875,15 @@ fn palette_preview_card(
         if changed {
             canvas.begin_palette_transition();
             crate::terminal_palette::set_default_terminal_palette(palette.id);
-            pending_style_refresh.set(true);
+            pending_style_refresh.raise();
         }
         *selected_palette.borrow_mut() = palette.id.to_string();
         for preview in previews.borrow().iter() {
             preview.queue_draw();
         }
         if changed {
-            force_snapshot.set(true);
-            canvas.widget().queue_draw();
+            force_snapshot.raise();
+            canvas.redraw();
         }
     });
     button
@@ -4053,7 +4088,7 @@ fn font_rows(
             let use_system_font = switch.is_active();
             crate::terminal_font::set_use_system_font(use_system_font);
             custom_font_row.set_visible(!use_system_font);
-            canvas.widget().queue_draw();
+            canvas.redraw();
         });
     }
     {
@@ -4084,7 +4119,7 @@ fn show_custom_font_dialog(
         {
             crate::terminal_font::set_custom_font(font.as_str());
             custom_font_label.set_label(&crate::terminal_font::custom_font_label());
-            canvas.widget().queue_draw();
+            canvas.redraw();
         }
         dialog.close();
     });
@@ -4575,7 +4610,7 @@ fn scrolling_preview_tile(enabled: bool, canvas: TerminalCanvas) -> gtk::ToggleB
             return;
         }
         crate::config::write_value("smooth_scrolling", if enabled { "on" } else { "off" });
-        canvas.widget().queue_draw();
+        canvas.redraw();
     });
     button
 }
@@ -5310,7 +5345,7 @@ fn animation_slider_row_with_update(
             crate::config::write_value(spec.key, &formatted);
             set_slider_value_label(&value_label, value, spec.digits, spec.unit);
             reset.set_visible(!slider_value_is_default(value, spec.default, spec.step));
-            canvas.widget().queue_draw();
+            canvas.redraw();
             update();
         });
     }
@@ -5439,7 +5474,7 @@ fn select_active_input(
     content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     let Some(content) = content.borrow().clone() else {
@@ -5463,7 +5498,7 @@ fn select_command_block_output(
     direction: crate::command_blocks::CommandBlockDirection,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     let Some(content) = content.borrow().clone() else {
@@ -5486,7 +5521,7 @@ fn select_mouse_click_range(
     content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     position: MouseGridPosition,
     press_count: i32,
@@ -5558,26 +5593,26 @@ fn set_viewport_selection(
     range: SelectionRange,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     keyboard_selection.set(None);
     selection.set(Some(anchor_range_to_display(range, content.display_offset)));
     *selection_text.borrow_mut() = text_for_viewport_selection(content, range);
-    selection_dirty.set(true);
+    selection_dirty.raise();
 }
 
 fn clear_selection(
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     crate::logging::debug_log("clear selection");
     keyboard_selection.set(None);
     selection.set(None);
     *selection_text.borrow_mut() = None;
-    selection_dirty.set(true);
+    selection_dirty.raise();
 }
 
 fn write_key_with_selection(
@@ -5585,7 +5620,7 @@ fn write_key_with_selection(
     content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     data: Vec<u8>,
 ) {
@@ -5857,7 +5892,7 @@ fn move_cursor_from_keyboard(
     content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     cursor_move: KeyboardMove,
 ) {
@@ -5963,7 +5998,7 @@ fn select_keyboard_cursor_range(
     target: MouseGridPosition,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 ) {
     let Some(directed) =
@@ -5982,7 +6017,7 @@ fn select_keyboard_cursor_range(
         selection.set(None);
         *selection_text.borrow_mut() = None;
     }
-    selection_dirty.set(true);
+    selection_dirty.raise();
 }
 
 fn trace_clipboard_export(kind: &str, text: &str) {
@@ -5997,6 +6032,89 @@ fn trace_clipboard_export(kind: &str, text: &str) {
     {
         let escaped = text.replace('\n', "\\n");
         let _ = writeln!(file, "{kind}\t{escaped}");
+    }
+}
+
+const TERMINAL_OUTPUT_PRIORITY: i32 = 150;
+
+fn connect_terminal_output(
+    workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
+    canvas: &TerminalCanvas,
+) {
+    let output_ready = workspace.borrow().output_ready();
+    let workspace = std::rc::Rc::downgrade(workspace);
+    let frame_scheduler = canvas.frame_scheduler().clone();
+    let mut pacer = OutputPacer::default();
+    glib::source::unix_fd_add_local_full(
+        output_ready.as_raw_fd(),
+        glib::Priority::from(TERMINAL_OUTPUT_PRIORITY),
+        glib::IOCondition::IN,
+        move |_, _| {
+            let Some(workspace) = workspace.upgrade() else {
+                output_ready.clear();
+                return glib::ControlFlow::Break;
+            };
+            let started = std::time::Instant::now();
+            let activity = workspace.borrow_mut().process_output();
+            if pacer.frame_due(started..std::time::Instant::now(), activity) {
+                frame_scheduler.request();
+            }
+            glib::ControlFlow::Continue
+        },
+    );
+}
+
+const SESSION_CONTEXT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+const SESSION_CONTEXT_POLLS_AFTER_ACTIVITY: u32 = 8;
+
+#[derive(Clone)]
+struct SessionContextWatcher {
+    header: glib::WeakRef<adw::HeaderBar>,
+    workspace: std::rc::Weak<std::cell::RefCell<TerminalWorkspace>>,
+    last_context: std::rc::Rc<std::cell::Cell<Option<crate::session_context::SessionContext>>>,
+    remaining_polls: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+impl SessionContextWatcher {
+    fn new(
+        header: &adw::HeaderBar,
+        workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
+    ) -> Self {
+        Self {
+            header: header.downgrade(),
+            workspace: std::rc::Rc::downgrade(workspace),
+            last_context: std::rc::Rc::default(),
+            remaining_polls: std::rc::Rc::default(),
+        }
+    }
+
+    fn watch(&self) {
+        if self
+            .remaining_polls
+            .replace(SESSION_CONTEXT_POLLS_AFTER_ACTIVITY)
+            > 0
+        {
+            return;
+        }
+        let watcher = self.clone();
+        glib::timeout_add_local(SESSION_CONTEXT_POLL_INTERVAL, move || watcher.poll());
+    }
+
+    fn poll(&self) -> glib::ControlFlow {
+        let (Some(header), Some(workspace)) = (self.header.upgrade(), self.workspace.upgrade())
+        else {
+            return glib::ControlFlow::Break;
+        };
+        let context = workspace.borrow().active_session_context();
+        if self.last_context.replace(Some(context)) != Some(context) {
+            update_session_context_header(&header, context);
+        }
+        self.remaining_polls.set(self.remaining_polls.get() - 1);
+        if self.remaining_polls.get() == 0 {
+            glib::ControlFlow::Break
+        } else {
+            glib::ControlFlow::Continue
+        }
     }
 }
 
@@ -6394,7 +6512,7 @@ fn configure_profile_scroll_burst(
         }
         drop(scroll);
         remaining_bursts.set(remaining_bursts.get().saturating_sub(1));
-        canvas.widget().queue_draw();
+        canvas.redraw();
         if remaining_bursts.get() == 0 {
             glib::ControlFlow::Break
         } else {
@@ -6572,7 +6690,7 @@ fn apply_interaction_effects(
     workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>,
     selection: &std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &FrameFlag,
     keyboard_selection: &std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
     content: &std::rc::Rc<std::cell::RefCell<Option<RenderableContentOwned>>>,
 ) {
@@ -6588,7 +6706,7 @@ fn apply_interaction_effects(
                     if let Some(content) = content.borrow().as_ref() {
                         selection.set(Some(anchor_range_to_display(range, content.display_offset)));
                         *selection_text.borrow_mut() = text_for_viewport_selection(content, range);
-                        selection_dirty.set(true);
+                        selection_dirty.raise();
                     }
                 } else {
                     clear_selection(
@@ -6773,7 +6891,7 @@ struct PointerPaneActivation<'a> {
     active_origin: &'a std::rc::Rc<std::cell::Cell<usize>>,
     selection: &'a std::rc::Rc<std::cell::Cell<Option<SelectionRange>>>,
     selection_text: &'a std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    selection_dirty: &'a std::rc::Rc<std::cell::Cell<bool>>,
+    selection_dirty: &'a FrameFlag,
     keyboard_selection: &'a std::rc::Rc<std::cell::Cell<Option<DirectedSelectionRange>>>,
 }
 
