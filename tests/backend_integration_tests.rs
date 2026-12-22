@@ -1,9 +1,11 @@
 use chelotype::backend::{RenderableContentOwned, ScreenSize, TerminalBackend};
+use chelotype::containers::LaunchTarget;
 use chelotype::input_selection::active_input_line_range;
 use chelotype::mouse::MouseGridPosition;
 use chelotype::selection::{GridPoint, SelectionRange};
 use chelotype::shell::{INPUT_REDO_SEQUENCE, INPUT_UNDO_SEQUENCE};
 use chelotype::terminal_palette::default_terminal_palette;
+use chelotype::workspace::TerminalWorkspace;
 use portable_pty::CommandBuilder;
 use serial_test::serial;
 use std::thread::sleep;
@@ -449,6 +451,54 @@ fn backend_fish_undoes_and_redoes_range_edits_and_typing() {
     let _ = wait_for_snapshot(&mut backend, |snapshot| {
         typed_input(snapshot).as_deref() != Some("abcdef")
     });
+}
+
+#[test]
+#[serial]
+fn splits_and_new_tabs_open_in_the_directory_of_the_active_pane() {
+    if chelotype_fish_command().is_none() {
+        eprintln!("skipping working directory test because fish is not installed");
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("chelo cwd {}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("working directory");
+    let shows = |workspace: &mut TerminalWorkspace, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if workspace
+                .snapshot_active_renderable()
+                .is_some_and(|snapshot| snapshot_contains(&snapshot, needle))
+            {
+                return true;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    let print_directory = b"echo \"[\"(string upper $PWD)\"]\"\n";
+    let expected = format!("[{}]", directory.display()).to_uppercase();
+
+    let mut workspace =
+        TerminalWorkspace::spawn_launch_target(LaunchTarget::Host).expect("spawn host shell");
+    workspace
+        .write_active(
+            format!("cd '{}'; echo (string upper moved)\n", directory.display()).as_bytes(),
+        )
+        .expect("change directory");
+    assert!(shows(&mut workspace, "MOVED"));
+
+    workspace.split_shell_active().expect("split");
+    workspace.write_active(print_directory).expect("print");
+    assert!(shows(&mut workspace, &expected), "split");
+
+    let tab = workspace
+        .add_launch_target_tab(LaunchTarget::Host)
+        .expect("new tab");
+    workspace.activate(tab);
+    workspace.write_active(print_directory).expect("print");
+    assert!(shows(&mut workspace, &expected), "new tab");
+
+    std::fs::remove_dir(&directory).expect("remove working directory");
 }
 
 #[test]
