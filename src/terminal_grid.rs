@@ -12,14 +12,29 @@ pub struct TerminalCell {
     pub bg: Option<TerminalRgb>,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Option<UnderlineStyle>,
+    pub underline_color: Option<TerminalRgb>,
     pub inverse: bool,
     pub strikeout: bool,
+    pub overline: bool,
     pub wide: bool,
     pub wide_spacer: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+pub enum UnderlineStyle {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 impl TerminalCell {
+    pub fn is_blank(&self) -> bool {
+        *self == Self::blank()
+    }
+
     pub fn blank() -> Self {
         Self {
             text: Cow::Borrowed(" "),
@@ -27,9 +42,11 @@ impl TerminalCell {
             bg: None,
             bold: false,
             italic: false,
-            underline: false,
+            underline: None,
+            underline_color: None,
             inverse: false,
             strikeout: false,
+            overline: false,
             wide: false,
             wide_spacer: false,
         }

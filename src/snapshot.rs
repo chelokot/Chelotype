@@ -156,7 +156,7 @@ pub fn write_snapshot_with_selection(
                             |color| color.to_string(),
                         ),
                         bold: cell.bold,
-                        underline: cell.underline,
+                        underline: cell.underline.is_some(),
                         italic: cell.italic,
                         inverse: cell.inverse,
                         wide: cell.wide,

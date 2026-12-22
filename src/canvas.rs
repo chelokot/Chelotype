@@ -4,6 +4,7 @@ use crate::config::{
 use crate::frame_scheduler::{FrameDemand, FrameScheduler};
 use crate::render::{LinePaint, RenderFrame, RenderRun, RenderStyle};
 use crate::terminal_font::{TerminalFontMetrics, layout_for_size, metrics_for_widget_size};
+use crate::terminal_grid::UnderlineStyle;
 use crate::terminal_palette::{TerminalRgb, default_terminal_palette};
 use crate::workspace_render::WorkspaceRenderFrame;
 use gtk::prelude::*;
@@ -1106,6 +1107,9 @@ impl PaintResources<'_> {
             if !run.text.trim().is_empty() {
                 self.draw_run_text(widget, &snapshot, run, metrics);
             }
+            self.cache
+                .decoration
+                .draw(&snapshot, run, metrics, self.cache.foreground);
         }
         let row = snapshot.to_node();
         self.cache.rows.insert(line.key, row.clone());
@@ -1148,6 +1152,101 @@ impl PaintResources<'_> {
         snapshot.append_layout(&layout, &self.cache.foreground);
         snapshot.restore();
         snapshot.pop();
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DecorationMetrics {
+    underline_top: f64,
+    strikethrough_top: f64,
+    thickness: f64,
+    device_pixel: f64,
+}
+
+impl DecorationMetrics {
+    fn for_font(widget: &gtk::DrawingArea, signature: &PaintSignature) -> Self {
+        let font = widget.pango_context().metrics(Some(&signature.font), None);
+        let device_pixel = 1.0 / signature.device_scale;
+        let snap = |length: f64| (length / device_pixel).round() * device_pixel;
+        let units = |value: i32| f64::from(value) / f64::from(pango::SCALE);
+        let ascent = units(font.ascent());
+        Self {
+            underline_top: snap(ascent - units(font.underline_position())),
+            strikethrough_top: snap(ascent - units(font.strikethrough_position())),
+            thickness: snap(units(font.underline_thickness())).max(device_pixel),
+            device_pixel,
+        }
+    }
+
+    fn draw(
+        self,
+        snapshot: &gtk::Snapshot,
+        run: &RenderRun,
+        metrics: TerminalFontMetrics,
+        foreground: gdk::RGBA,
+    ) {
+        let text_color = run.style.fg.map_or(foreground, rgba);
+        let left = run.start_column as f64 * metrics.cell_width;
+        let width = run.columns as f64 * metrics.cell_width;
+        let line = |top: f64, color: &gdk::RGBA| {
+            snapshot.append_color(color, &rect(left, top, width, self.thickness));
+        };
+        if run.style.overline {
+            line(0.0, &text_color);
+        }
+        if run.style.strikeout {
+            line(self.strikethrough_top, &text_color);
+        }
+        let Some(underline) = run.style.underline else {
+            return;
+        };
+        let color = run.style.underline_color.map_or(text_color, rgba);
+        let extent = match underline {
+            UnderlineStyle::Double | UnderlineStyle::Curly => 3.0 * self.thickness,
+            UnderlineStyle::Single | UnderlineStyle::Dotted | UnderlineStyle::Dashed => {
+                self.thickness
+            }
+        };
+        let top = self.underline_top.min(metrics.line_height - extent);
+        let segments = |length: f64, period: f64| {
+            let count = (width / period).round() as usize;
+            for index in 0..count {
+                snapshot.append_color(
+                    &color,
+                    &rect(left + index as f64 * period, top, length, self.thickness),
+                );
+            }
+        };
+        match underline {
+            UnderlineStyle::Single => line(top, &color),
+            UnderlineStyle::Double => {
+                line(top, &color);
+                line(top + 2.0 * self.thickness, &color);
+            }
+            UnderlineStyle::Dashed => {
+                segments(metrics.cell_width / 2.0, metrics.cell_width);
+            }
+            UnderlineStyle::Dotted => {
+                let dots = (metrics.cell_width / (2.0 * self.thickness))
+                    .floor()
+                    .max(1.0);
+                segments(self.thickness, metrics.cell_width / dots);
+            }
+            UnderlineStyle::Curly => {
+                let context = snapshot.append_cairo(&rect(left, top, width, extent));
+                context.set_source_color(&color);
+                context.set_line_width(self.thickness);
+                let middle = top + extent / 2.0;
+                let amplitude = self.thickness;
+                let steps = (width / self.device_pixel).ceil() as usize;
+                for step in 0..=steps {
+                    let x = (step as f64 * self.device_pixel).min(width);
+                    let phase = std::f64::consts::TAU * x / metrics.cell_width;
+                    context.line_to(left + x, middle - amplitude * phase.sin());
+                }
+                context.stroke().expect("curly underline");
+            }
+        }
     }
 }
 
@@ -1197,6 +1296,7 @@ struct PaintCache {
     metrics: Option<TerminalFontMetrics>,
     font_size_pt: f64,
     letter_spacing: i32,
+    decoration: DecorationMetrics,
     foreground: gdk::RGBA,
     layouts: GenerationalCache<pango::Layout>,
     rows: GenerationalCache<Option<gsk::RenderNode>>,
@@ -1209,6 +1309,7 @@ impl Default for PaintCache {
             metrics: None,
             font_size_pt: 0.0,
             letter_spacing: 0,
+            decoration: DecorationMetrics::default(),
             foreground: gdk::RGBA::WHITE,
             layouts: GenerationalCache::default(),
             rows: GenerationalCache::default(),
@@ -1234,7 +1335,9 @@ impl PaintCache {
             foreground,
         };
         if self.signature.as_ref() != Some(&signature) {
+            let decoration = DecorationMetrics::for_font(widget, &signature);
             *self = Self {
+                decoration,
                 signature: Some(signature),
                 metrics: metrics_for_widget_size(widget, font_size_pt),
                 font_size_pt,
@@ -2390,8 +2493,10 @@ fn draw_preedit(
         bg: None,
         bold: false,
         italic: false,
-        underline: true,
+        underline: None,
+        underline_color: None,
         strikeout: false,
+        overline: false,
         selected: false,
     };
     let layout = layout_for_size(widget, &run_markup(&style, &preedit.text), font_size_pt);
@@ -2399,6 +2504,10 @@ fn draw_preedit(
     snapshot.translate(&point(x, y));
     snapshot.append_layout(&layout, &widget.style_context().color());
     snapshot.restore();
+    snapshot.append_color(
+        &rgba(default_terminal_palette().foreground_rgb()),
+        &rect(x, y + line_height - 1.0, columns as f64 * cell_width, 1.0),
+    );
 
     if render.cursor.visible {
         let cursor_x =
@@ -2430,12 +2539,6 @@ fn push_style_markup(span: &mut String, style: &RenderStyle) {
     }
     if style.italic {
         span.push_str(" style=\"italic\"");
-    }
-    if style.underline {
-        span.push_str(" underline=\"single\"");
-    }
-    if style.strikeout {
-        span.push_str(" strikethrough=\"true\"");
     }
 }
 
@@ -2509,16 +2612,16 @@ mod tests {
             bg: None,
             bold: true,
             italic: true,
-            underline: true,
-            strikeout: true,
+            underline: None,
+            underline_color: None,
+            strikeout: false,
+            overline: false,
             selected: false,
         };
         let markup = run_markup(&style, "<&>");
         assert!(markup.contains("foreground=\"#ff0000\""));
         assert!(markup.contains("weight=\"bold\""));
         assert!(markup.contains("style=\"italic\""));
-        assert!(markup.contains("underline=\"single\""));
-        assert!(markup.contains("strikethrough=\"true\""));
         assert!(markup.contains("&lt;&amp;&gt;"));
     }
 

@@ -1,6 +1,6 @@
 use crate::terminal_grid::{
     MouseMode, TerminalCell, TerminalColors, TerminalContent, TerminalLine, TerminalLineMetadata,
-    TerminalSemanticContent, TerminalSemanticPrompt,
+    TerminalSemanticContent, TerminalSemanticPrompt, UnderlineStyle,
 };
 use crate::terminal_palette::{TerminalPalette, TerminalRgb, default_terminal_palette};
 use libghostty_vt::render::{CellIteration, Colors};
@@ -179,7 +179,16 @@ fn terminal_cell_from_ghostty(
             }
         }
     } else {
-        TerminalCell::blank()
+        TerminalCell {
+            bg: match raw.content_tag()? {
+                CellContentTag::BgColorPalette => {
+                    style_color(StyleColor::Palette(raw.bg_color_palette()?), colors)
+                }
+                CellContentTag::BgColorRgb => Some(terminal_color(raw.bg_color_rgb()?)),
+                CellContentTag::Codepoint | CellContentTag::CodepointGrapheme => None,
+            },
+            ..TerminalCell::blank()
+        }
     };
     Ok(TerminalCell {
         text: cell_text(cell, raw)?,
@@ -225,14 +234,37 @@ fn styled_blank(
     colors: &Colors,
 ) -> libghostty_vt::error::Result<TerminalCell> {
     let style = cell.style()?;
+    let mut fg = style_color(style.fg_color, colors);
+    let mut bg = style_color(style.bg_color, colors);
+    let visible_fg = |fg: Option<TerminalRgb>| fg.unwrap_or(terminal_color(colors.foreground));
+    let visible_bg = |bg: Option<TerminalRgb>| bg.unwrap_or(terminal_color(colors.background));
+    if style.inverse {
+        (fg, bg) = (Some(visible_bg(bg)), Some(visible_fg(fg)));
+    }
+    if style.faint {
+        fg = Some(visible_fg(fg).mixed_with(visible_bg(bg)));
+    }
+    if style.invisible {
+        fg = Some(visible_bg(bg));
+    }
     Ok(TerminalCell {
-        fg: style_color(style.fg_color, colors),
-        bg: style_color(style.bg_color, colors),
+        fg,
+        bg,
         bold: style.bold,
         italic: style.italic,
-        underline: style.underline != Underline::None,
+        underline: match style.underline {
+            Underline::None => None,
+            Underline::Single => Some(UnderlineStyle::Single),
+            Underline::Double => Some(UnderlineStyle::Double),
+            Underline::Curly => Some(UnderlineStyle::Curly),
+            Underline::Dotted => Some(UnderlineStyle::Dotted),
+            Underline::Dashed => Some(UnderlineStyle::Dashed),
+            _ => Some(UnderlineStyle::Single),
+        },
+        underline_color: style_color(style.underline_color, colors),
         inverse: style.inverse,
         strikeout: style.strikethrough,
+        overline: style.overline,
         ..TerminalCell::blank()
     })
 }
@@ -395,6 +427,69 @@ mod tests {
             snapshot.lines[0][0].fg,
             Some(TerminalRgb::from_hex(default_terminal_palette().indexed[1]))
         );
+    }
+
+    fn first_cells(output: &[u8]) -> Vec<TerminalCell> {
+        let mut terminal = Terminal::new(TerminalOptions {
+            cols: 6,
+            rows: 1,
+            max_scrollback: 0,
+        })
+        .expect("terminal");
+        apply_terminal_palette(&mut terminal, default_terminal_palette()).expect("palette");
+        terminal.vt_write(output);
+        let snapshot = GhosttySnapshotter::new()
+            .expect("snapshotter")
+            .snapshot(&terminal)
+            .expect("snapshot");
+        snapshot.lines[0].to_vec()
+    }
+
+    #[test]
+    fn snapshot_swaps_colors_of_inverse_text() {
+        let palette = default_terminal_palette();
+        let red = TerminalRgb::from_hex(palette.indexed[1]);
+        let cells = first_cells(b"\x1b[7mA\x1b[31mB");
+        assert_eq!(cells[0].fg, Some(palette.background_rgb()));
+        assert_eq!(cells[0].bg, Some(palette.foreground_rgb()));
+        assert_eq!(cells[1].fg, Some(palette.background_rgb()));
+        assert_eq!(cells[1].bg, Some(red));
+    }
+
+    #[test]
+    fn snapshot_dims_faint_text_and_hides_invisible_text() {
+        let palette = default_terminal_palette();
+        let cells = first_cells(b"\x1b[2mA\x1b[0;8mB");
+        assert_eq!(
+            cells[0].fg,
+            Some(
+                palette
+                    .foreground_rgb()
+                    .mixed_with(palette.background_rgb())
+            )
+        );
+        assert_eq!(cells[1].text, "B");
+        assert_eq!(cells[1].fg, Some(palette.background_rgb()));
+    }
+
+    #[test]
+    fn snapshot_keeps_the_background_of_erased_cells() {
+        let palette = default_terminal_palette();
+        let cells = first_cells(b"\x1b[44m\x1b[K");
+        let blue = Some(TerminalRgb::from_hex(palette.indexed[4]));
+        assert!(cells.iter().all(|cell| cell.bg == blue && cell.text == " "));
+        let cells = first_cells(b"\x1b[48;2;1;2;3m\x1b[K");
+        assert_eq!(cells[5].bg, Some(TerminalRgb::new(1, 2, 3)));
+    }
+
+    #[test]
+    fn snapshot_distinguishes_underline_styles_and_colors() {
+        let cells = first_cells(b"\x1b[4:3m\x1b[58:2::255:0:0mA\x1b[0;4:4mB\x1b[0;53mC");
+        assert_eq!(cells[0].underline, Some(UnderlineStyle::Curly));
+        assert_eq!(cells[0].underline_color, Some(TerminalRgb::new(255, 0, 0)));
+        assert_eq!(cells[1].underline, Some(UnderlineStyle::Dotted));
+        assert_eq!(cells[1].underline_color, None);
+        assert!(cells[2].overline);
     }
 
     #[test]

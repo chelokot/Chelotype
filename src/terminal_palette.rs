@@ -20,6 +20,15 @@ impl TerminalRgb {
         Self { red, green, blue }
     }
 
+    pub fn mixed_with(self, other: Self) -> Self {
+        let mix = |own: u8, other: u8| u8::midpoint(own, other);
+        Self::new(
+            mix(self.red, other.red),
+            mix(self.green, other.green),
+            mix(self.blue, other.blue),
+        )
+    }
+
     pub fn red_unit(self) -> f64 {
         f64::from(self.red) / 255.0
     }

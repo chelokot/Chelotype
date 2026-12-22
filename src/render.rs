@@ -2,7 +2,7 @@ use crate::backend::RenderableContentOwned;
 use crate::cell_text::{is_wide_spacer, push_cell_text};
 use crate::command_blocks::{CommandBlock, command_blocks};
 use crate::selection::{GridPoint, SelectionRange};
-use crate::terminal_grid::{TerminalCell, TerminalLine, TerminalSemanticPrompt};
+use crate::terminal_grid::{TerminalCell, TerminalLine, TerminalSemanticPrompt, UnderlineStyle};
 use crate::terminal_palette::TerminalRgb;
 use serde::{Serialize, Serializer};
 use std::hash::{Hash, Hasher};
@@ -79,8 +79,10 @@ pub struct RenderStyle {
     pub bg: Option<TerminalRgb>,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Option<UnderlineStyle>,
+    pub underline_color: Option<TerminalRgb>,
     pub strikeout: bool,
+    pub overline: bool,
     pub selected: bool,
 }
 
@@ -404,7 +406,9 @@ impl RenderStyle {
             bold: cell.bold,
             italic: cell.italic,
             underline: cell.underline,
+            underline_color: cell.underline_color,
             strikeout: cell.strikeout,
+            overline: cell.overline,
             selected,
         }
     }
@@ -424,7 +428,7 @@ fn style_open(style: &RenderStyle) -> String {
     if style.italic {
         span.push_str(" style=\"italic\"");
     }
-    if style.underline {
+    if style.underline.is_some() {
         span.push_str(" underline=\"single\"");
     }
     if style.strikeout {
@@ -469,6 +473,7 @@ fn cells_to_runs(
         let style = RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx));
         let mut text = String::new();
         while idx < cells.len()
+            && (idx == start || shares_run(&cells[idx - 1], &cells[idx]))
             && RenderStyle::from_cell(&cells[idx], is_selected(selection, row, idx)) == style
         {
             push_cell_text(&mut text, &cells[idx]);
@@ -484,6 +489,12 @@ fn cells_to_runs(
         }
     }
     runs
+}
+
+fn shares_run(previous: &TerminalCell, cell: &TerminalCell) -> bool {
+    is_wide_spacer(cell)
+        || (previous.text.is_ascii() && cell.text.is_ascii() && !is_wide_spacer(previous))
+        || previous.text == cell.text
 }
 
 fn render_cells(
@@ -521,22 +532,9 @@ fn cells_to_text(cells: &[TerminalCell]) -> String {
 fn significant_len(cells: &[TerminalCell]) -> usize {
     cells
         .iter()
-        .rposition(|cell| !is_trimmable_blank(cell))
+        .rposition(|cell| !cell.is_blank())
         .map(|idx| idx + 1)
         .unwrap_or(0)
-}
-
-fn is_trimmable_blank(cell: &TerminalCell) -> bool {
-    cell.text == " "
-        && cell.fg.is_none()
-        && cell.bg.is_none()
-        && !cell.bold
-        && !cell.italic
-        && !cell.underline
-        && !cell.inverse
-        && !cell.strikeout
-        && !cell.wide
-        && !cell.wide_spacer
 }
 
 fn push_escaped_cell(out: &mut String, cell: &TerminalCell) {
@@ -683,10 +681,11 @@ mod tests {
         let cells = [cell("a"), wide, spacer, cell("b")];
         assert_eq!(cells_to_text(&cells), "a中b");
         let runs = cells_to_runs(&cells, 0, None);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].text, "a中b");
-        assert_eq!(runs[0].start_column, 0);
-        assert_eq!(runs[0].columns, 4);
+        let placed = runs
+            .iter()
+            .map(|run| (run.start_column, run.columns, run.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(placed, [(0, 1, "a"), (1, 2, "中"), (3, 1, "b")]);
     }
 
     #[test]

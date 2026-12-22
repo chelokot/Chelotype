@@ -230,18 +230,7 @@ fn point_lt(left: GridPoint, right: GridPoint) -> bool {
 
 fn significant_len(line: &[TerminalCell]) -> usize {
     line.iter()
-        .rposition(|cell| {
-            cell.text != " "
-                || cell.fg.is_some()
-                || cell.bg.is_some()
-                || cell.bold
-                || cell.italic
-                || cell.underline
-                || cell.inverse
-                || cell.strikeout
-                || cell.wide
-                || cell.wide_spacer
-        })
+        .rposition(|cell| !cell.is_blank())
         .map(|idx| idx + 1)
         .unwrap_or(0)
 }

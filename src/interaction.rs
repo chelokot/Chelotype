@@ -373,18 +373,7 @@ fn semantic_prompt_editable_start(
 fn prompt_leader_before_input(line: &[crate::terminal_grid::TerminalCell]) -> bool {
     let Some(separator) = line
         .iter()
-        .rposition(|cell| {
-            cell.text != " "
-                || cell.fg.is_some()
-                || cell.bg.is_some()
-                || cell.bold
-                || cell.italic
-                || cell.underline
-                || cell.inverse
-                || cell.strikeout
-                || cell.wide
-                || cell.wide_spacer
-        })
+        .rposition(|cell| !cell.is_blank())
         .and_then(|last| line.iter().take(last + 1).position(|cell| cell.text == " "))
     else {
         return false;
