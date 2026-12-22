@@ -172,6 +172,13 @@ impl TerminalWorkspace {
         activity
     }
 
+    pub fn compress_history_step(&mut self) -> bool {
+        self.tabs
+            .iter_mut()
+            .flat_map(|tab| &mut tab.panes)
+            .any(|pane| pane.backend.compress_history_step())
+    }
+
     pub fn active_output_pending(&self) -> bool {
         self.active_tab()
             .panes

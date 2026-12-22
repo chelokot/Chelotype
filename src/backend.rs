@@ -3,7 +3,7 @@ use crate::ghostty_snapshot::GhosttySnapshotter;
 use crate::mouse::MouseGridPosition;
 use crate::pty_io::{EventSignal, PtyIo};
 pub use crate::terminal_grid::{MouseMode, TerminalContent as RenderableContentOwned};
-use libghostty_vt::terminal::{Mode, ScrollViewport};
+use libghostty_vt::terminal::{CompressionMode, CompressionResult, Mode, ScrollViewport};
 use libghostty_vt::{Terminal, TerminalOptions};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::cell::RefCell;
@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 static INPUT_CURSOR_TARGET_COUNTER: AtomicU64 = AtomicU64::new(1);
+const SCROLLBACK_LIMIT_BYTES: usize = 100_000_000;
 const VT_CHUNK_BYTES: usize = 32 * 1024;
 const OUTPUT_SLICE: Duration = Duration::from_millis(2);
 const SYNCHRONIZED_OUTPUT_END: &[u8] = b"\x1b[?2026l";
@@ -148,7 +149,7 @@ impl TerminalBackend {
             Terminal::new(TerminalOptions {
                 cols: size.cols,
                 rows: size.rows,
-                max_scrollback: 10000,
+                max_scrollback: SCROLLBACK_LIMIT_BYTES,
             })
             .map_err(|error| std::io::Error::other(error.to_string()))?,
         );
@@ -547,6 +548,13 @@ impl TerminalBackend {
         }
         crate::perf_trace::record_counter("pty_processed_bytes", processed_bytes as u64);
         Ok(processed_bytes > 0)
+    }
+
+    pub fn compress_history_step(&mut self) -> bool {
+        matches!(
+            self.terminal.compress(CompressionMode::Incremental),
+            Ok(CompressionResult::Pending)
+        )
     }
 
     pub fn has_pending_output(&self) -> bool {

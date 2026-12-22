@@ -6020,6 +6020,7 @@ fn connect_terminal_output(
     canvas: &TerminalCanvas,
 ) {
     let output_ready = workspace.borrow().output_ready();
+    let history_compressor = HistoryCompressor::new(workspace);
     let workspace = std::rc::Rc::downgrade(workspace);
     let frame_scheduler = canvas.frame_scheduler().clone();
     let mut pacer = OutputPacer::default();
@@ -6037,9 +6038,46 @@ fn connect_terminal_output(
             if pacer.frame_due(started..std::time::Instant::now(), activity) {
                 frame_scheduler.request();
             }
+            history_compressor.schedule();
             glib::ControlFlow::Continue
         },
     );
+}
+
+const HISTORY_COMPRESSION_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[derive(Clone)]
+struct HistoryCompressor {
+    workspace: std::rc::Weak<std::cell::RefCell<TerminalWorkspace>>,
+    scheduled: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl HistoryCompressor {
+    fn new(workspace: &std::rc::Rc<std::cell::RefCell<TerminalWorkspace>>) -> Self {
+        Self {
+            workspace: std::rc::Rc::downgrade(workspace),
+            scheduled: std::rc::Rc::default(),
+        }
+    }
+
+    fn schedule(&self) {
+        if self.scheduled.replace(true) {
+            return;
+        }
+        let compressor = self.clone();
+        glib::timeout_add_local_once(HISTORY_COMPRESSION_DELAY, move || {
+            glib::idle_add_local(move || {
+                let Some(workspace) = compressor.workspace.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if workspace.borrow_mut().compress_history_step() {
+                    return glib::ControlFlow::Continue;
+                }
+                compressor.scheduled.set(false);
+                glib::ControlFlow::Break
+            });
+        });
+    }
 }
 
 const SESSION_CONTEXT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);

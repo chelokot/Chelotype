@@ -599,6 +599,30 @@ fn backend_tracks_sgr_mouse_drag_reporting_mode() {
 
 #[test]
 #[serial]
+fn backend_keeps_thousands_of_lines_through_compression() {
+    let mut backend = TerminalBackend::spawn(shell_script(
+        "printf 'FIRST_LINE\\n'; seq 1 3000; printf 'LAST_LINE\\n'; sleep 30",
+    ))
+    .expect("spawn shell");
+    backend
+        .resize(ScreenSize::new(200, 50).expect("valid terminal size"))
+        .expect("resize backend");
+    assert!(wait_for_text(&mut backend, "LAST_LINE"));
+    while backend.compress_history_step() {}
+
+    assert!(
+        backend
+            .scroll_display_changed(i32::MAX)
+            .expect("scroll to top")
+    );
+    let top = backend
+        .snapshot_renderable()
+        .expect("snapshot of the oldest lines");
+    assert!(snapshot_contains(&top, "FIRST_LINE"));
+}
+
+#[test]
+#[serial]
 fn backend_exposes_scrollback_display_offset() {
     let mut backend = TerminalBackend::spawn(interactive_shell()).expect("spawn shell");
     backend
