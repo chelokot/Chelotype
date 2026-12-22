@@ -316,51 +316,6 @@ fn bench_input_wrapped_word_jump(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_fish_undo_capture_coalescing(c: &mut Criterion) {
-    let Some(fish_path) = ["/usr/bin/fish", "/bin/fish"]
-        .into_iter()
-        .find(|path| std::path::Path::new(path).is_file())
-    else {
-        return;
-    };
-    let mut group = c.benchmark_group("input_edit");
-    group.sample_size(10);
-    group.measurement_time(Duration::from_secs(2));
-    group.bench_function("fish_undo_capture_1000_repeated_edits", |b| {
-        b.iter_custom(|iters| {
-            let start = Instant::now();
-            for _ in 0..iters {
-                let output = std::process::Command::new(fish_path)
-                    .args([
-                        "--init-command",
-                        chelotype::shell::FISH_CHELOTYPE_INIT_FOR_TESTS,
-                        "-ic",
-                        r#"
-commandline --replace ''
-commandline -C 0
-__chelotype_capture_undo
-for index in (seq 1 1000)
-    commandline --insert x
-    __chelotype_capture_undo
-end
-__chelotype_undo
-test (string length -- (commandline)) -eq 0
-"#,
-                    ])
-                    .output()
-                    .expect("run fish undo capture benchmark");
-                assert!(
-                    output.status.success(),
-                    "fish undo capture benchmark failed: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            start.elapsed()
-        });
-    });
-    group.finish();
-}
-
 fn long_input_content(columns: usize) -> TerminalContent {
     TerminalContent {
         lines: vec![vec![TerminalCell::blank(); columns].into()],
@@ -460,7 +415,6 @@ criterion_group!(
     bench_held_key_10s_latency_gate,
     bench_input_selection_long_line_drag_follow,
     bench_input_multiline_edit_range,
-    bench_input_wrapped_word_jump,
-    bench_fish_undo_capture_coalescing
+    bench_input_wrapped_word_jump
 );
 criterion_main!(pipeline);

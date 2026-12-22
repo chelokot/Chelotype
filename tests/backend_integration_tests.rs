@@ -2,6 +2,7 @@ use chelotype::backend::{RenderableContentOwned, ScreenSize, TerminalBackend};
 use chelotype::input_selection::active_input_line_range;
 use chelotype::mouse::MouseGridPosition;
 use chelotype::selection::{GridPoint, SelectionRange};
+use chelotype::shell::{INPUT_REDO_SEQUENCE, INPUT_UNDO_SEQUENCE};
 use chelotype::terminal_palette::default_terminal_palette;
 use portable_pty::CommandBuilder;
 use serial_test::serial;
@@ -118,6 +119,14 @@ fn typed_input_column(snapshot: &RenderableContentOwned) -> Option<usize> {
                 .map(|cell| cell.text.as_ref())
                 .eq(["a", "b", "c", "d", "e"])
         })
+}
+
+fn typed_input(snapshot: &RenderableContentOwned) -> Option<String> {
+    visible_nonblank_lines(snapshot)
+        .last()?
+        .split_whitespace()
+        .last()
+        .map(str::to_string)
 }
 
 fn visible_nonblank_lines(snapshot: &RenderableContentOwned) -> Vec<String> {
@@ -406,6 +415,40 @@ fn backend_fish_replace_range_bridge_preserves_empty_and_queued_whitespace_repla
             .any(|line| line.ends_with("XYcdef"))
     );
     let _ = backend.write(b"\x15exit\n");
+}
+
+#[test]
+#[serial]
+fn backend_fish_undoes_and_redoes_range_edits_and_typing() {
+    let Some(command) = chelotype_fish_command() else {
+        eprintln!("skipping fish undo test because fish is not installed");
+        return;
+    };
+    let mut backend = TerminalBackend::spawn(command).expect("spawn fish");
+    wait_for_input_cursor_bridge(&mut backend);
+    let input_becomes = |backend: &mut TerminalBackend, input: &str| {
+        let _ = wait_for_snapshot(backend, |snapshot| {
+            typed_input(snapshot).as_deref() == Some(input)
+        });
+    };
+    backend.write(b"abcdef").expect("type");
+    input_becomes(&mut backend, "abcdef");
+    assert!(
+        backend
+            .write_input_replace_range(1..5, "XY")
+            .expect("replace range")
+    );
+    input_becomes(&mut backend, "aXYf");
+    backend.write(INPUT_UNDO_SEQUENCE).expect("undo");
+    input_becomes(&mut backend, "abcdef");
+    backend.write(INPUT_REDO_SEQUENCE).expect("redo");
+    input_becomes(&mut backend, "aXYf");
+    backend.write(INPUT_UNDO_SEQUENCE).expect("undo range edit");
+    input_becomes(&mut backend, "abcdef");
+    backend.write(INPUT_UNDO_SEQUENCE).expect("undo typing");
+    let _ = wait_for_snapshot(&mut backend, |snapshot| {
+        typed_input(snapshot).as_deref() != Some("abcdef")
+    });
 }
 
 #[test]
