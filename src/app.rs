@@ -5,7 +5,7 @@ use crate::command_blocks::{
     command_block_output_range, command_block_output_range_near_cursor, command_blocks,
 };
 use crate::containers::{LaunchTarget, available_launch_targets};
-use crate::frame_scheduler::{FrameDemand, FrameFlag};
+use crate::frame_scheduler::{FrameDemand, FrameFlag, OutputPacer};
 use crate::input::{
     CursorDirection, CursorUnit, KeyAction, cursor_move_terminal_bytes, key_to_action,
     key_to_terminal_bytes,
@@ -1506,6 +1506,9 @@ fn build_ui(app: &Application) {
         let smooth_scroll = smooth_scroll.clone();
         let last_snapshot = last_snapshot.clone();
         move || {
+            if workspace.borrow().output_pending() {
+                return FrameDemand::Idle;
+            }
             if smooth_scroll.borrow().is_active() {
                 return FrameDemand::Continuous;
             }
@@ -6043,6 +6046,7 @@ fn connect_terminal_output(
     let output_ready = workspace.borrow().output_ready();
     let workspace = std::rc::Rc::downgrade(workspace);
     let frame_scheduler = canvas.frame_scheduler().clone();
+    let mut pacer = OutputPacer::default();
     glib::source::unix_fd_add_local_full(
         output_ready.as_raw_fd(),
         glib::Priority::from(TERMINAL_OUTPUT_PRIORITY),
@@ -6052,7 +6056,9 @@ fn connect_terminal_output(
                 output_ready.clear();
                 return glib::ControlFlow::Break;
             };
-            if workspace.borrow_mut().process_output() {
+            let started = std::time::Instant::now();
+            let activity = workspace.borrow_mut().process_output();
+            if pacer.frame_due(started..std::time::Instant::now(), activity) {
                 frame_scheduler.request();
             }
             glib::ControlFlow::Continue

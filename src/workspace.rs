@@ -4,7 +4,7 @@ use crate::mouse::MouseGridPosition;
 use crate::pty_io::EventSignal;
 use portable_pty::CommandBuilder;
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TabId(u64);
@@ -44,13 +44,19 @@ pub struct PaneRenderable {
     pub content: RenderableContentOwned,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct OutputActivity {
+    pub visible: bool,
+    pub pending: bool,
+}
+
 pub struct TerminalWorkspace {
     tabs: Vec<TerminalTab>,
     active_tab: TabId,
     next_tab_id: u64,
     next_pane_id: u64,
     output_ready: EventSignal,
-    output_interrupted_at: Option<Instant>,
+    output_pending: bool,
 }
 
 struct TerminalTab {
@@ -67,9 +73,7 @@ struct TerminalPane {
     width_weight: u32,
 }
 
-const MIN_VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(4);
-const MAX_VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(24);
-const OUTPUT_TO_FRAME_TIME_RATIO: u32 = 4;
+const VISIBLE_OUTPUT_SLICE: Duration = Duration::from_millis(4);
 const BACKGROUND_OUTPUT_SLICE: Duration = Duration::from_millis(1);
 const DEFAULT_PANE_WEIGHT: u32 = 1;
 const COMFORTABLE_MIN_PANE_COLS: usize = 8;
@@ -129,7 +133,7 @@ impl TerminalWorkspace {
             next_tab_id: 2,
             next_pane_id: 2,
             output_ready,
-            output_interrupted_at: None,
+            output_pending: false,
         })
     }
 
@@ -145,35 +149,32 @@ impl TerminalWorkspace {
         self.output_ready.clone()
     }
 
-    pub fn process_output(&mut self) -> bool {
+    pub fn process_output(&mut self) -> OutputActivity {
         self.output_ready.clear();
-        let visible_slice =
-            self.output_interrupted_at
-                .map_or(MIN_VISIBLE_OUTPUT_SLICE, |interrupted_at| {
-                    (interrupted_at.elapsed() * OUTPUT_TO_FRAME_TIME_RATIO)
-                        .clamp(MIN_VISIBLE_OUTPUT_SLICE, MAX_VISIBLE_OUTPUT_SLICE)
-                });
         let active_tab = self.active_tab;
-        let mut visible_output = false;
-        let mut pending = false;
+        let mut activity = OutputActivity::default();
         for tab in &mut self.tabs {
             let visible = tab.id == active_tab;
             let slice = if visible {
-                visible_slice
+                VISIBLE_OUTPUT_SLICE
             } else {
                 BACKGROUND_OUTPUT_SLICE
             };
             for pane in &mut tab.panes {
                 let processed = pane.backend.process_output(slice).unwrap_or(false);
-                visible_output |= visible && processed;
-                pending |= pane.backend.has_pending_output();
+                activity.visible |= visible && processed;
+                activity.pending |= pane.backend.has_pending_output();
             }
         }
-        self.output_interrupted_at = pending.then(Instant::now);
-        if pending {
+        self.output_pending = activity.pending;
+        if activity.pending {
             self.output_ready.raise();
         }
-        visible_output
+        activity
+    }
+
+    pub fn output_pending(&self) -> bool {
+        self.output_pending
     }
 
     pub fn synchronized_output_hold(&self) -> Option<Duration> {

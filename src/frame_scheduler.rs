@@ -2,7 +2,11 @@ use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const OUTPUT_TO_FRAME_TIME_RATIO: u32 = 4;
+const MIN_OUTPUT_PER_FRAME: Duration = Duration::from_millis(16);
+const MAX_OUTPUT_PER_FRAME: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameDemand {
@@ -90,6 +94,39 @@ impl FrameScheduler {
     }
 }
 
+#[derive(Default)]
+pub struct OutputPacer {
+    unseen: bool,
+    parsed: Duration,
+    frame_requested_at: Option<Instant>,
+    frame_cost: Duration,
+}
+
+impl OutputPacer {
+    pub fn frame_due(
+        &mut self,
+        slice: std::ops::Range<Instant>,
+        activity: crate::workspace::OutputActivity,
+    ) -> bool {
+        if let Some(requested_at) = self.frame_requested_at.take() {
+            self.frame_cost = slice.start.saturating_duration_since(requested_at);
+        }
+        self.unseen |= activity.visible;
+        self.parsed += slice.end - slice.start;
+        let output_per_frame = (self.frame_cost * OUTPUT_TO_FRAME_TIME_RATIO)
+            .clamp(MIN_OUTPUT_PER_FRAME, MAX_OUTPUT_PER_FRAME);
+        if !self.unseen || (activity.pending && self.parsed < output_per_frame) {
+            return false;
+        }
+        *self = Self {
+            frame_requested_at: activity.pending.then_some(slice.end),
+            frame_cost: self.frame_cost,
+            ..Self::default()
+        };
+        true
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct FrameFlag {
     raised: Rc<Cell<bool>>,
@@ -117,6 +154,45 @@ impl FrameFlag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::OutputActivity;
+
+    const FLOOD: OutputActivity = OutputActivity {
+        visible: true,
+        pending: true,
+    };
+    const SETTLED: OutputActivity = OutputActivity {
+        visible: true,
+        pending: false,
+    };
+
+    #[test]
+    fn settled_output_is_drawn_immediately_and_hidden_output_never() {
+        let now = Instant::now();
+        let mut pacer = OutputPacer::default();
+        assert!(pacer.frame_due(now..now, SETTLED));
+        assert!(!pacer.frame_due(now..now, OutputActivity::default()));
+    }
+
+    #[test]
+    fn floods_spend_most_time_on_output_even_when_frames_are_slow() {
+        let slice = Duration::from_millis(4);
+        for frame_cost in [1, 10, 30].map(Duration::from_millis) {
+            let mut pacer = OutputPacer::default();
+            let mut now = Instant::now();
+            let (mut parsing, mut drawing) = (Duration::ZERO, Duration::ZERO);
+            while parsing < Duration::from_secs(2) {
+                let due = pacer.frame_due(now..now + slice, FLOOD);
+                now += slice;
+                parsing += slice;
+                if due {
+                    now += frame_cost;
+                    drawing += frame_cost;
+                }
+            }
+            assert!(!drawing.is_zero());
+            assert!(parsing >= drawing * 19 / 10, "{parsing:?} {drawing:?}");
+        }
+    }
 
     #[test]
     fn sooner_demand_wins() {
